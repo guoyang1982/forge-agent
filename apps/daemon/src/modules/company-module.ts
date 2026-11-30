@@ -32,6 +32,20 @@ import {
   resolveEmployeeCapability,
   StageGateService,
   StageGateCoordinator,
+  CommentService,
+  LifecycleStore,
+  buildEmployeeScorecards,
+  employeeAccessDenial,
+  getEmployeeAccess,
+  setEmployeeAccess,
+  FLOW_TEMPLATES,
+  FlowError,
+  FlowService,
+  FlowStepMovedError,
+  LifecycleError,
+  type FlowMoveResult,
+  type FlowSplitStatus,
+  type FlowStep,
   talentTemplateIdForSeatTitle,
   toDraftTalentPack,
   type DecideStageGateInput,
@@ -40,6 +54,7 @@ import {
 import { isTerminalRunState, runRequestToRunSpec } from "@forge/execution";
 import { LlmClient } from "@forge/llm";
 import {
+  COMPANY_RESEARCH_WORKFLOW_ID,
   DAEMON_COMPANY_METHODS,
   rpcFault,
   type CompanyWorkflowStartRequest,
@@ -55,6 +70,21 @@ import {
 import { getCompanyResearchWorkflowStatus } from "../services/company-workflow-status.js";
 import { researchGateWaitRef, resumeWaitsByRef } from "../services/company-workflow-executors.js";
 import { createLinkedCompanyRun } from "./execution-module.js";
+import { buildRoutingPrompt, parseRoutingDecision, parseRoutingPlan } from "../services/company-flow-routing.js";
+import {
+  LifecycleRequestError,
+  lifecycleAct,
+  lifecycleAddMaterial,
+  lifecycleBoard,
+  lifecycleCreate,
+  lifecycleDetail,
+  lifecycleOnEnter,
+  lifecycleOnRunTerminal,
+  lifecycleRemoveMaterial,
+  syncResearchSteps,
+  type LifecycleAction,
+  type LifecycleDeps,
+} from "./company-lifecycle.js";
 
 type Params = Record<string, unknown>;
 type SharedProject = { id: string; name: string; cwd: string };
@@ -158,6 +188,8 @@ export function createCompanyModule(options: {
         createCompany(context, stringParam(params, "name")));
       register(DAEMON_COMPANY_METHODS.GET, (params) =>
         context.company.companies.get(companyIdParam(params)));
+      register(DAEMON_COMPANY_METHODS.LIST, () =>
+        context.company.companies.list());
       register(DAEMON_COMPANY_METHODS.ORGANIZATION_TREE, (params) =>
         organizationTree(context, companyIdParam(params)));
       register(DAEMON_COMPANY_METHODS.ORGANIZATION_ENSURE_CREW, (params) =>
@@ -210,12 +242,30 @@ export function createCompanyModule(options: {
         }));
       register(DAEMON_COMPANY_METHODS.WORK_ARTIFACTS_DRAFT, (params) =>
         draftWorkArtifacts(context, params, options.generateDraft));
-      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_DISPATCH, (params) =>
-        context.company.work.dispatch({
-          workItemId: stringParam(params, "workItemId"),
-          assigneeId: stringParam(params, "assigneeId"),
-          actorId: stringParam(params, "actorId"),
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_DISPATCH, (params) => {
+        const workItemId = stringParam(params, "workItemId");
+        const assigneeId = stringParam(params, "assigneeId");
+        const actorId = stringParam(params, "actorId");
+        const companyId = getWorkItem(context, workItemId).companyId;
+        const denied = employeeAccessDenied(context, companyId, assigneeId, actorEmployee(context, companyId, actorId));
+        if (denied) throw new RpcFaultError(rpcFault("POLICY_DENIED", denied));
+        return context.company.work.dispatch({ workItemId, assigneeId, actorId });
+      });
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_ACCESS_GET, (params) => {
+        const companyId = companyIdParam(params);
+        return context.company.org.tree(companyId).employees.map((employee) => ({
+          employeeId: employee.id,
+          mode: getEmployeeAccess(context.store.db, companyId, employee.id),
         }));
+      });
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_ACCESS_SET, (params) => ({
+        employeeId: stringParam(params, "employeeId"),
+        mode: setEmployeeAccess(context.store.db, flowClock, {
+          companyId: companyIdParam(params),
+          employeeId: stringParam(params, "employeeId"),
+          mode: stringParam(params, "mode"),
+        }),
+      }));
       register(DAEMON_COMPANY_METHODS.WORK_ITEMS_PAUSE_FOR_FIX, (params) =>
         pauseWorkItemForFix(context, params));
       register(DAEMON_COMPANY_METHODS.WORK_ITEMS_PREVIEW_APPROVAL, (params) =>
@@ -267,7 +317,7 @@ export function createCompanyModule(options: {
       register(DAEMON_COMPANY_METHODS.APPROVALS_LIST, (params) =>
         listApprovals(context, companyIdParam(params)));
       register(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, (params) =>
-        decideApproval(context, params));
+        decideApproval(context, params, options.generateDraft));
       register(DAEMON_COMPANY_METHODS.DELIVERY_GATES_SNAPSHOT, (params) =>
         new StageGateCoordinator(context.store.db).snapshot(companyIdParam(params), stringParam(params, "projectId"), stageGateKindParam(params)));
       register(DAEMON_COMPANY_METHODS.DELIVERY_GATES_DECIDE, (params) => {
@@ -284,13 +334,228 @@ export function createCompanyModule(options: {
         }
         return decision;
       });
+      register(DAEMON_COMPANY_METHODS.FLOWS_LIST, (params) => ({
+        flows: flowService(context).listFlows(companyIdParam(params)),
+        templates: FLOW_TEMPLATES,
+      }));
+      register(DAEMON_COMPANY_METHODS.FLOWS_CREATE, (params) =>
+        flowService(context).createFlow({
+          companyId: companyIdParam(params),
+          name: stringParam(params, "name"),
+          steps: flowStepsParam(params),
+        }));
+      register(DAEMON_COMPANY_METHODS.FLOWS_UPDATE, (params) => {
+        const companyId = companyIdParam(params);
+        const flowId = stringParam(params, "flowId");
+        if (flowService(context).getFlow(flowId).companyId !== companyId) invalidRequest("flow not found");
+        return flowService(context).updateFlow({
+          flowId,
+          expectedVersion: integerParam(params, "expectedVersion"),
+          name: optionalStringParam(params, "name"),
+          steps: flowStepsParam(params),
+        });
+      });
+      register(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, (params) => {
+        const flowId = params.flowId === null ? null : stringParam(params, "flowId");
+        flowService(context).setProjectFlow({
+          companyId: companyIdParam(params),
+          projectId: stringParam(params, "projectId"),
+          flowId,
+        });
+        return { ok: true as const };
+      });
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, async (params) => {
+        const workItemId = companyWorkItemId(context, params);
+        const moved = flowService(context).start({ workItemId, actorId: stringParam(params, "actorId") });
+        return applyFlowMove(context, moved, options.generateDraft);
+      });
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_MOVE, async (params) => {
+        const workItemId = companyWorkItemId(context, params);
+        const moved = flowService(context).moveTo({
+          workItemId,
+          stepId: stringParam(params, "stepId"),
+          actorId: stringParam(params, "actorId"),
+          expectedSeq: optionalIntegerParam(params, "expectedSeq"),
+          reason: optionalReasonParam(params) ?? undefined,
+        });
+        return applyFlowMove(context, moved, options.generateDraft);
+      });
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_ADVANCE, async (params) => {
+        const workItemId = companyWorkItemId(context, params);
+        const outcome = params.outcome === "reject" ? "reject" : params.outcome === "pass" ? "pass" : invalidRequest("outcome must be pass or reject");
+        const actorId = stringParam(params, "actorId");
+        const reason = outcome === "reject" ? stringParam(params, "reason") : optionalReasonParam(params) ?? undefined;
+        const moved = flowService(context).advance({
+          workItemId,
+          outcome,
+          actorId,
+          expectedSeq: integerParam(params, "expectedSeq"),
+          reason,
+        });
+        if (moved) return applyFlowMove(context, moved, options.generateDraft);
+        // No onReject configured: fall back to the existing fix task.
+        const item = getWorkItem(context, workItemId);
+        const fix = context.company.work.pauseForFix({
+          workItemId,
+          reason: reason || item.title,
+          ownerId: item.assigneeId || item.ownerId,
+        });
+        return { workItemId, state: "blocked", fixWorkItemId: fix.id };
+      });
+      register(DAEMON_COMPANY_METHODS.COMMENTS_LIST, (params) =>
+        ({ comments: commentService(context).list(companyWorkItemId(context, params)) }));
+      register(DAEMON_COMPANY_METHODS.COMMENTS_ADD, async (params) =>
+        addWorkComment(context, params, options.generateDraft));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_HISTORY, (params) =>
+        ({ events: flowService(context).history(companyWorkItemId(context, params)) }));
       register(DAEMON_COMPANY_METHODS.DELIVERY_GATES_LATEST, (params) =>
         new StageGateService(context.store.db).getLatest(
           stringParam(params, "projectId"),
           stageGateKindParam(params),
         ));
+      const lifecycle = () => lifecycleDeps(context, options.generateDraft);
+      lifecycleTerminalHandler = (runId, outcome) => lifecycleOnRunTerminal(lifecycle(), runId, outcome);
+      register(DAEMON_COMPANY_METHODS.BOARD_GET, async (params) => {
+        const companyId = companyIdParam(params);
+        await syncResearchSteps(lifecycle(), companyId);
+        return lifecycleBoard(lifecycle(), companyId);
+      });
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_LIFECYCLE, (params) =>
+        lifecycleDetail(lifecycle(), companyIdParam(params), companyWorkItemId(context, params)));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, (params) =>
+        lifecycleAct(lifecycle(), {
+          companyId: companyIdParam(params),
+          workItemId: companyWorkItemId(context, params),
+          action: lifecycleActionParam(params),
+          actorId: stringParam(params, "actorId"),
+          expectedSeq: integerParam(params, "expectedSeq"),
+          reason: optionalStringParam(params, "reason"),
+          employeeId: optionalStringParam(params, "employeeId"),
+          checked: Array.isArray(params.checked) ? params.checked.filter((n): n is number => Number.isInteger(n)) : undefined,
+        }));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, (params) => {
+        const companyId = companyIdParam(params);
+        const projectId = stringParam(params, "projectId");
+        const ownerId = stringParam(params, "ownerId");
+        return lifecycleCreate(lifecycle(), {
+          companyId,
+          projectId,
+          title: stringParam(params, "title"),
+          problem: optionalStringParam(params, "problem"),
+          expectedOutcome: optionalStringParam(params, "expectedOutcome"),
+          targetUser: optionalStringParam(params, "targetUser"),
+          startStepId: optionalStringParam(params, "startStepId"),
+          materials: materialsParam(params),
+          actorId: stringParam(params, "actorId"),
+          ownerId,
+          createItem: (item) =>
+            createWorkItemWithBrief(context, {
+              companyId,
+              projectId,
+              ownerId,
+              type: item.type,
+              title: item.title,
+              problem: item.problem,
+              expectedOutcome: item.expectedOutcome,
+              targetUser: item.targetUser,
+              constraints: ["全程只读"],
+            }) as { id: string },
+        });
+      });
+      register(DAEMON_COMPANY_METHODS.MATERIALS_ADD, (params) =>
+        lifecycleAddMaterial(context, {
+          companyId: companyIdParam(params),
+          workItemId: companyWorkItemId(context, params),
+          kind: materialKindParam(params.kind),
+          name: stringParam(params, "name"),
+          actorId: stringParam(params, "actorId"),
+        }));
+      register(DAEMON_COMPANY_METHODS.MATERIALS_REMOVE, (params) => {
+        lifecycleRemoveMaterial(context, { companyId: companyIdParam(params), materialId: stringParam(params, "materialId") });
+        return { removed: true };
+      });
     },
   };
+}
+
+let lifecycleTerminalHandler: ((runId: string, outcome: "succeeded" | "failed") => Promise<void>) | null = null;
+
+/** Called by the run broadcaster: lets a finished run hand in its step's output. */
+export function notifyCompanyLifecycleRunTerminal(runId: string, outcome: "succeeded" | "failed"): Promise<void> {
+  return lifecycleTerminalHandler ? lifecycleTerminalHandler(runId, outcome) : Promise.resolve();
+}
+
+function lifecycleDeps(
+  context: ForgeDaemonContext,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+): LifecycleDeps {
+  return {
+    context,
+    generate: (prompt, model) => (generateDraft ? generateDraft(prompt, model) : generateCompanyDraft(prompt, model)),
+    requestRun: (workItemId) => requestRun(context, workItemId),
+    applyFlowMove: (moved) => applyFlowMove(context, moved, generateDraft),
+    runOutputs: (workItemId) =>
+      (getWorkItem(context, workItemId).trace?.outputs || [])
+        .map((output: { content?: string }) => String(output.content ?? "").trim())
+        .filter(Boolean),
+    startResearch: async ({ companyId, projectId, briefId, workItemId }) => {
+      const company = context.company.companies.get(companyId);
+      ensureCompanyGrantedWorkspaces(context, companyId);
+      return startCompanyResearchWorkflow(
+        {
+          db: context.store.db,
+          executionStore: context.executionStore,
+          validations: context.validations,
+          clock: context.executionClock,
+          wakeExecutor: context.wakeExecutor,
+          budgetLedger: context.budgetLedger,
+          companyName: company?.name,
+        },
+        {
+          companyId,
+          projectId,
+          workflowId: COMPANY_RESEARCH_WORKFLOW_ID,
+          briefId,
+          idempotencyKey: `lifecycle:${workItemId}:${briefId}:${Date.now()}`,
+        },
+      );
+    },
+    researchStatus: ({ companyId, projectId, briefId }) =>
+      getCompanyResearchWorkflowStatus({ db: context.store.db, executionStore: context.executionStore }, { companyId, projectId, briefId }),
+    // The lifecycle keeps its own decision record; only the waiting research run is released here.
+    // The project-level stage gate is not used: it completes research items, which would end the lifecycle.
+    decideResearchGate: ({ projectId, outcome }) => {
+      if (!context.executor) return;
+      const resumed = resumeWaitsByRef(
+        { db: context.store.db, executor: context.executor },
+        researchGateWaitRef(projectId),
+        { decisionId: newCompanyId("lifecycle_decision"), outcome },
+      );
+      if (resumed > 0) context.wakeExecutor?.();
+    },
+    accessDenied: (companyId, employeeId, actor) => employeeAccessDenied(context, companyId, employeeId, actor),
+  };
+}
+
+function lifecycleActionParam(params: Params): LifecycleAction {
+  const value = stringParam(params, "action");
+  if (!["pass", "reject", "drop", "pause", "resume", "reassign", "reopen"].includes(value)) invalidRequest("invalid action");
+  return value as LifecycleAction;
+}
+
+function materialKindParam(value: unknown): "file" | "link" | "note" {
+  if (value !== "file" && value !== "link" && value !== "note") invalidRequest("material kind must be file, link or note");
+  return value;
+}
+
+function materialsParam(params: Params): Array<{ kind: "file" | "link" | "note"; name: string }> {
+  const value = params.materials;
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) invalidRequest("materials must be an array");
+  return value.slice(0, 20).map((entry) => {
+    const record = recordParams(entry);
+    return { kind: materialKindParam(record.kind), name: stringParam(record, "name") };
+  });
 }
 
 async function draftWorkArtifacts(
@@ -1054,6 +1319,8 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
     item.companyId,
     item.assigneeId,
   ).map((row) => row.content);
+  const flowStep = currentFlowStepBrief(context, workItemId);
+  const discussion = discussionLines(context, workItemId, 10);
   const spec = runRequestToRunSpec(
     {
       cwd: workspace.rootPath,
@@ -1067,6 +1334,8 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
         plan: accepted("plan") ?? plan.content,
         capability,
         memories,
+        ...(flowStep ? { flowStep } : {}),
+        ...(discussion.length ? { discussion } : {}),
       }),
       autoApply: companyRunAutoApply(employee?.autonomyLevel, grant.env),
       companyWorkItemId: workItemId,
@@ -1102,16 +1371,19 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
       persistWorkArtifactFile({ workspaceRoot: workspace.rootPath }, artifact, context.store.db);
     }
   }
-  const created = createLinkedCompanyRun(spec, context, spec.correlationId);
+  // Take the write lease before the run exists: on a conflict nothing is
+  // queued, so two runs never write the same workspace.
+  let leased = false;
   if (context.workspaceLeases && existsSync(workspace.rootPath)) {
     try {
       context.workspaceLeases.acquire({
         workspaceId: workspace.id,
-        runId: created.runId,
+        runId: spec.id,
         mode: "write",
         rootPath: workspace.rootPath,
         expiresAt: new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(),
       });
+      leased = true;
     } catch (caught) {
       if (
         caught instanceof Error &&
@@ -1121,6 +1393,13 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
         throw new Error("workspace write lease conflict");
       }
     }
+  }
+  let created: ReturnType<typeof createLinkedCompanyRun>;
+  try {
+    created = createLinkedCompanyRun(spec, context, spec.correlationId);
+  } catch (error) {
+    if (leased) context.workspaceLeases?.releaseByRunId(spec.id, "run not created");
+    throw error;
   }
   if (
     capability.agentProfileId &&
@@ -1454,7 +1733,11 @@ function reviewResultExcerpt(item: ReturnType<typeof getWorkItem>): string {
   return reports.join("\n\n").slice(0, 8000);
 }
 
-function decideApproval(context: ForgeDaemonContext, params: Params) {
+async function decideApproval(
+  context: ForgeDaemonContext,
+  params: Params,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+) {
   const workItemId = stringParam(params, "workItemId");
   const actorId = stringParam(params, "actorId");
   const item = getWorkItem(context, workItemId);
@@ -1477,16 +1760,17 @@ function decideApproval(context: ForgeDaemonContext, params: Params) {
     reason,
     version: 1,
   };
+  const decidedRunId = item.runIds?.[item.runIds.length - 1] ?? null;
   context.store.db.transaction(() => {
     context.store.db.prepare(
       `INSERT INTO company_decisions
-        (id, company_id, work_item_id, employee_id, decision, reason, version,
+        (id, company_id, work_item_id, employee_id, decision, reason, version, run_id,
           created_at, updated_at)
       VALUES
-        (@id, @companyId, @workItemId, @employeeId, @decision, @reason, @version,
+        (@id, @companyId, @workItemId, @employeeId, @decision, @reason, @version, @runId,
           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
-    ).run(result);
+    ).run({ ...result, runId: decidedRunId });
     rememberAssigneeLesson(
       context,
       item,
@@ -1496,16 +1780,33 @@ function decideApproval(context: ForgeDaemonContext, params: Params) {
         : `验收驳回：${reason || item.title}`,
     );
   })();
-  if (decision === "approved") {
-    const runId = item.runIds?.[item.runIds.length - 1];
+  const latestRunId = item.runIds?.[item.runIds.length - 1];
+  const flowRunSeq = latestRunId ? context.company.gates.runStepSeq(latestRunId) : null;
+  if (flowRunSeq !== null) {
+    if (decision === "approved" && latestRunId) {
+      context.company.gates.recordAcceptance(latestRunId, reason || "独立验收通过");
+    }
+    // The decision applies to the step the run belonged to; a moved item rejects it.
+    const moved = flowService(context).advance({
+      workItemId,
+      outcome: decision === "approved" ? "pass" : "reject",
+      actorId,
+      expectedSeq: flowRunSeq,
+      reason: reason ?? undefined,
+    });
+    if (moved) {
+      return { ...result, flow: await applyFlowMove(context, moved, generateDraft) };
+    }
+  } else if (decision === "approved") {
+    const runId = latestRunId;
     if (runId) {
       context.company.gates.recordAcceptance(
         runId,
         reason || "独立验收通过",
       );
     }
-    const closed = context.company.work.completeDelivery(workItemId);
-    return { ...result, state: closed.state };
+    await completeAndWakeParents(context, workItemId);
+    return { ...result, state: getWorkItem(context, workItemId).state };
   }
   const fixWorkItem = context.company.work.pauseForFix({
     workItemId,
@@ -1549,6 +1850,13 @@ function listApprovals(context: ForgeDaemonContext, companyId: string) {
 }
 
 function dashboard(context: ForgeDaemonContext, companyId: string) {
+  return {
+    ...baseDashboard(context, companyId),
+    employeeScorecards: buildEmployeeScorecards(context.store.db, companyId),
+  };
+}
+
+function baseDashboard(context: ForgeDaemonContext, companyId: string) {
   context.company.companies.get(companyId);
   const workItems = listWorkItems(context, companyId);
   const goals = listGoals(context, companyId);
@@ -1612,7 +1920,7 @@ function listGoals(context: ForgeDaemonContext, companyId: string) {
 function listProjects(context: ForgeDaemonContext, companyId: string) {
   context.company.companies.get(companyId);
   return context.store.db.prepare(
-    `SELECT id, company_id AS companyId, goal_id AS goalId, title, version, state
+    `SELECT id, company_id AS companyId, goal_id AS goalId, title, version, state, flow_id AS flowId
     FROM company_projects WHERE company_id = ? ORDER BY created_at, id`,
   ).all(companyId) as Array<{ id: string }>;
 }
@@ -1649,6 +1957,7 @@ type WorkItemRow = {
   companyId: string;
   goalId?: string | null;
   projectId?: string | null;
+  parentId?: string | null;
   title: string;
   problem: string;
   expectedOutcome: string;
@@ -1687,8 +1996,37 @@ function enrichWorkItem(context: Pick<ForgeDaemonContext, "store">, item: WorkIt
     ...(planDraft === undefined ? {} : { planDraft }),
     ...(openFix ? { openFix } : {}),
     currentGate: currentGate(context, { ...item, specVersion, planVersion }, trace),
+    ...flowView(context, item),
     runIds,
     trace,
+  };
+}
+
+/** Where the item sits in its project's flow, for the board and step actions. */
+function flowView(context: Pick<ForgeDaemonContext, "store">, item: WorkItemRow) {
+  if (!item.projectId) return {};
+  const flows = flowService(context);
+  // Subtasks follow their parent's step and are not moved through the flow.
+  if (flows.isSplitChild(item.id)) return { splitOf: item.parentId ?? null };
+  const flow = flows.projectFlow(item.projectId);
+  if (!flow) return {};
+  const binding = flows.binding(item.id);
+  const step = binding ? flow.steps.find((entry) => entry.id === binding.stepId) : undefined;
+  const split = binding ? flows.splitStatus(item.id) : null;
+  return {
+    flow: {
+      ...(split ? { split } : {}),
+      flowId: flow.id,
+      flowName: flow.name,
+      flowVersion: flow.version,
+      stepId: step?.id ?? null,
+      stepName: step?.name ?? null,
+      seq: binding?.seq ?? 0,
+      handoff: step?.handoff.kind ?? null,
+      canReject: Boolean(step?.onReject),
+      terminal: Boolean(step?.terminal),
+      steps: flow.steps.map((entry) => ({ id: entry.id, name: entry.name, terminal: Boolean(entry.terminal) })),
+    },
   };
 }
 
@@ -1995,6 +2333,12 @@ function assignmentsParam(params: Params): Record<string, string> | undefined {
 
 function companyRpcError(error: unknown): RpcFaultError {
   if (error instanceof RpcFaultError) return error;
+  if (error instanceof FlowStepMovedError) {
+    return new RpcFaultError(rpcFault("VERSION_CONFLICT", error.message));
+  }
+  if (error instanceof FlowError || error instanceof LifecycleRequestError || error instanceof LifecycleError) {
+    return new RpcFaultError(rpcFault("INVALID_REQUEST", error.message));
+  }
   if (error instanceof CompanyWorkflowStartError) {
     const code = error.code === "WORKFLOW_NOT_RUNNABLE" ? "POLICY_DENIED" : error.code;
     return new RpcFaultError(rpcFault(code, error.message));
@@ -2022,4 +2366,448 @@ function companyRpcError(error: unknown): RpcFaultError {
     return new RpcFaultError(rpcFault("INVALID_REQUEST", message));
   }
   return new RpcFaultError(rpcFault("INTERNAL_ERROR", message));
+}
+
+const flowClock = { now: () => new Date().toISOString() };
+
+function flowService(context: Pick<ForgeDaemonContext, "store">): FlowService {
+  return new FlowService(context.store.db, flowClock);
+}
+
+/** Resolve `workItemId` and require it to belong to the request's `companyId`. */
+function companyWorkItemId(context: ForgeDaemonContext, params: Params): string {
+  const companyId = companyIdParam(params);
+  const workItemId = stringParam(params, "workItemId");
+  const row = context.store.db
+    .prepare(`SELECT company_id AS companyId FROM company_work_items WHERE id = ?`)
+    .get(workItemId) as { companyId: string } | undefined;
+  if (!row || row.companyId !== companyId) invalidRequest("work item not found");
+  return workItemId;
+}
+
+function integerParam(params: Params, name: string): number {
+  const value = params[name];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    invalidRequest(`${name} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function optionalIntegerParam(params: Params, name: string): number | undefined {
+  return params[name] === undefined ? undefined : integerParam(params, name);
+}
+
+function flowStepsParam(params: Params): FlowStep[] {
+  const steps = params.steps;
+  if (!Array.isArray(steps) || steps.some((step) => !step || typeof step !== "object")) {
+    invalidRequest("steps must be an array of step objects");
+  }
+  return steps as FlowStep[];
+}
+
+/** Context for a run started inside a flow step, including why it came back after a reject. */
+function currentFlowStepBrief(
+  context: ForgeDaemonContext,
+  workItemId: string,
+): {
+  name: string;
+  instructions?: string;
+  returnedFrom?: { stepName: string; reason?: string };
+  subtasks?: string[];
+} | undefined {
+  const flows = flowService(context);
+  const binding = flows.binding(workItemId);
+  if (!binding) return undefined;
+  const flow = flows.getFlow(binding.flowId);
+  const step = flow.steps.find((entry) => entry.id === binding.stepId);
+  if (!step) return undefined;
+  const entered = flows
+    .history(workItemId)
+    .filter((event) => event.seq === binding.seq && event.cause !== "route")
+    .at(-1);
+  const returnedFrom = entered?.cause === "reject" && entered.fromStepId
+    ? {
+        stepName: flow.steps.find((entry) => entry.id === entered.fromStepId)?.name ?? entered.fromStepId,
+        ...(entered.reason ? { reason: entered.reason } : {}),
+      }
+    : undefined;
+  const split = flows.splitStatus(workItemId);
+  const subtasks = split?.settled
+    ? split.children.map((child) => {
+        const employee = context.company.org.tree(flow.companyId).employees.find((entry) => entry.id === child.assigneeId);
+        return `${child.title} — ${employee?.displayName ?? child.assigneeId} — ${child.state}`;
+      })
+    : undefined;
+  return {
+    name: step.name,
+    ...(step.instructions ? { instructions: step.instructions } : {}),
+    ...(returnedFrom ? { returnedFrom } : {}),
+    ...(subtasks ? { subtasks } : {}),
+  };
+}
+
+/** Cancel runs started under an earlier step instance; they no longer own the item. */
+function cancelRunsFromEarlierSteps(context: ForgeDaemonContext, workItemId: string, seq: number): string[] {
+  const links = context.store.db
+    .prepare(
+      `SELECT run_id AS runId, flow_step_seq AS stepSeq FROM company_run_links
+       WHERE work_item_id = ? AND TRIM(run_id) <> ''`,
+    )
+    .all(workItemId) as Array<{ runId: string; stepSeq: number | null }>;
+  const cancelled: string[] = [];
+  for (const { runId, stepSeq } of links) {
+    if (stepSeq === seq) continue;
+    const run = context.executionStore.getRun(runId);
+    if (run && !isTerminalRunState(run.state)) {
+      context.executor?.cancelRun(runId, "work item moved to another flow step");
+      cancelled.push(runId);
+    }
+  }
+  return cancelled;
+}
+
+/**
+ * Department step: the lead picks one member. A model answer that does not
+ * name a department member keeps the item with the lead.
+ */
+async function routeFlowStep(
+  context: ForgeDaemonContext,
+  moved: FlowMoveResult,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+): Promise<{
+  result: FlowMoveResult;
+  routing: { employeeId: string; reason: string; fallback: boolean };
+  split?: FlowSplitStatus;
+}> {
+  const handoff = moved.step.handoff;
+  if (handoff.kind !== "department" || !moved.assigneeId) {
+    throw new FlowError("current step is not a department step");
+  }
+  const flows = flowService(context);
+  const item = getWorkItem(context, moved.workItemId);
+  const tree = context.company.org.tree(item.companyId);
+  // The lead can only route to members who accept work from them.
+  const memberIds = flows
+    .departmentMembers(item.companyId, handoff.departmentId)
+    .filter((id) => !employeeAccessDenied(context, item.companyId, id, moved.assigneeId));
+  const openCounts = new Map(
+    (context.store.db
+      .prepare(
+        `SELECT assignee_id AS id, COUNT(*) AS n FROM company_work_items
+         WHERE company_id = ? AND state IN ('ready', 'in_progress', 'waiting_input', 'blocked')
+         GROUP BY assignee_id`,
+      )
+      .all(item.companyId) as Array<{ id: string | null; n: number }>).map((row) => [row.id, row.n]),
+  );
+  const members = memberIds.map((id) => {
+    const employee = tree.employees.find((entry) => entry.id === id);
+    const position = tree.positions.find((entry) => entry.id === employee?.positionId);
+    return {
+      id,
+      name: employee?.displayName ?? id,
+      title: position?.title,
+      talentRole: employee?.profile?.talentRole,
+      openWorkItems: openCounts.get(id) ?? 0,
+    };
+  });
+  const lead = tree.employees.find((entry) => entry.id === moved.assigneeId);
+  let decision: { employeeId: string; reason: string } | null = null;
+  let splitPlan: { assignments: Array<{ employeeId: string; task: string }>; reason: string } | null = null;
+  if (members.length === 1) {
+    decision = { employeeId: members[0]!.id, reason: "部门只有一位成员" };
+  } else {
+    try {
+      const prompt = buildRoutingPrompt({
+        leadName: lead?.displayName ?? moved.assigneeId,
+        departmentName: tree.departments.find((entry) => entry.id === handoff.departmentId)?.name ?? "部门",
+        stepName: moved.step.name,
+        stepInstructions: moved.step.instructions,
+        title: item.title,
+        problem: item.problem,
+        expectedOutcome: item.expectedOutcome,
+        members,
+      }, { split: handoff.split });
+      const model = lead?.profile?.modelProfileId;
+      const text = generateDraft ? await generateDraft(prompt, model) : await generateCompanyDraft(prompt, model);
+      if (handoff.split) {
+        splitPlan = parseRoutingPlan(text, memberIds);
+        if (splitPlan?.assignments.length === 1) {
+          decision = { employeeId: splitPlan.assignments[0]!.employeeId, reason: splitPlan.reason };
+          splitPlan = null;
+        }
+      } else {
+        decision = parseRoutingDecision(text, memberIds);
+      }
+    } catch {
+      decision = null;
+      splitPlan = null;
+    }
+  }
+  if (splitPlan) {
+    const split = flows.splitWithinStep({
+      workItemId: moved.workItemId,
+      expectedSeq: moved.seq,
+      actorId: moved.assigneeId,
+      assignments: splitPlan.assignments,
+      reason: splitPlan.reason || undefined,
+    });
+    return {
+      result: { ...moved, state: "in_progress", needsRouting: false, autoStart: false },
+      routing: { employeeId: moved.assigneeId, reason: splitPlan.reason, fallback: false },
+      split,
+    };
+  }
+  const fallback = !decision;
+  const chosen = decision ?? { employeeId: moved.assigneeId, reason: "路由未给出有效成员，由负责人处理" };
+  const result = flows.routeWithinStep({
+    workItemId: moved.workItemId,
+    expectedSeq: moved.seq,
+    employeeId: chosen.employeeId,
+    actorId: moved.assigneeId,
+    reason: chosen.reason,
+  });
+  return { result, routing: { ...chosen, fallback } };
+}
+
+/**
+ * Follow-through after a step change: cancel runs from the step the item
+ * left, route inside a department step, start the assignee's run, and close
+ * out a terminal step. A run that cannot start (e.g. plan not accepted)
+ * leaves the item ready and reports why.
+ */
+async function applyFlowMove(
+  context: ForgeDaemonContext,
+  moved: FlowMoveResult,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+) {
+  const cancelledRunIds = cancelRunsFromEarlierSteps(context, moved.workItemId, moved.seq);
+  let current = moved;
+  let routing: { employeeId: string; reason: string; fallback: boolean } | undefined;
+  let split: FlowSplitStatus | undefined;
+  const subtaskRuns: Array<{ workItemId: string; runId?: string; startError?: string }> = [];
+  if (moved.needsRouting) {
+    const routed = await routeFlowStep(context, moved, generateDraft);
+    current = routed.result;
+    routing = routed.routing;
+    split = routed.split;
+  }
+  if (split && moved.step.handoff.kind === "department" && moved.step.handoff.autoStart !== false) {
+    subtaskRuns.push(...(await startReadySubtasks(context, split.children)));
+  }
+  if (current.step.terminal) {
+    await completeAndWakeParents(context, current.workItemId);
+  }
+  let run: unknown;
+  let startError: string | undefined;
+  const handled = current.step.terminal ? false : await lifecycleOnEnter(lifecycleDeps(context, generateDraft), current);
+  if (!handled && current.autoStart) {
+    try {
+      run = await requestRun(context, current.workItemId);
+    } catch (error) {
+      startError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  return {
+    ...current,
+    ...(routing ? { routing } : {}),
+    ...(split ? { split, subtaskRuns } : {}),
+    ...(cancelledRunIds.length ? { cancelledRunIds } : {}),
+    ...(run ? { run } : {}),
+    ...(startError ? { startError } : {}),
+  };
+}
+
+/**
+ * Complete a work item, then wake a split parent whose subtasks have all
+ * settled: its lead gets a run to integrate the parts. Walks one level past a
+ * fix task, since completing a fix completes the subtask it repairs.
+ */
+async function completeAndWakeParents(context: ForgeDaemonContext, workItemId: string) {
+  context.company.work.completeDelivery(workItemId);
+  const parentOf = (id: string) =>
+    (context.store.db.prepare(`SELECT parent_id AS parentId FROM company_work_items WHERE id = ?`).get(id) as
+      | { parentId: string | null }
+      | undefined)?.parentId ?? null;
+  const first = parentOf(workItemId);
+  for (const candidate of [first, first ? parentOf(first) : null]) {
+    if (candidate) await wakeSplitParent(context, candidate);
+  }
+}
+
+/**
+ * Start subtasks that are ready and idle. Subtasks sharing a workspace cannot
+ * write at once: one that hits the write lease stays ready and is started when
+ * a sibling completes.
+ */
+async function startReadySubtasks(
+  context: ForgeDaemonContext,
+  children: FlowSplitStatus["children"],
+): Promise<Array<{ workItemId: string; runId?: string; startError?: string; waiting?: boolean }>> {
+  const results: Array<{ workItemId: string; runId?: string; startError?: string; waiting?: boolean }> = [];
+  for (const child of children) {
+    if (child.state !== "ready") continue;
+    try {
+      const started = await requestRun(context, child.id);
+      results.push({ workItemId: child.id, runId: started.runId });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      results.push(
+        message === "workspace write lease conflict"
+          ? { workItemId: child.id, waiting: true }
+          : { workItemId: child.id, startError: message },
+      );
+    }
+  }
+  return results;
+}
+
+async function wakeSplitParent(context: ForgeDaemonContext, parentId: string) {
+  const status = flowService(context).splitStatus(parentId);
+  if (!status) return;
+  if (!status.settled) {
+    await startReadySubtasks(context, status.children);
+    return;
+  }
+  // One consolidation run per step instance.
+  const already = context.store.db
+    .prepare(`SELECT 1 FROM company_run_links WHERE work_item_id = ? AND flow_step_seq = ? AND TRIM(run_id) <> ''`)
+    .get(parentId, status.seq);
+  if (already) return;
+  try {
+    await requestRun(context, parentId);
+  } catch (error) {
+    console.warn(`[forge:company] could not wake split parent ${parentId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function commentService(context: Pick<ForgeDaemonContext, "store">): CommentService {
+  return new CommentService(context.store.db, flowClock);
+}
+
+function employeeName(context: ForgeDaemonContext, companyId: string, id: string): string {
+  return context.company.org.tree(companyId).employees.find((entry) => entry.id === id)?.displayName ?? id;
+}
+
+/** Recent discussion as "author: text" lines for run and reply prompts. */
+function discussionLines(context: ForgeDaemonContext, workItemId: string, limit: number): string[] {
+  const comments = commentService(context).list(workItemId);
+  if (!comments.length) return [];
+  const companyId = getWorkItem(context, workItemId).companyId;
+  return comments.slice(-limit).map((comment) => {
+    const who = comment.authorKind === "employee" ? employeeName(context, companyId, comment.authorId) : "负责人";
+    const tag = comment.kind === "note" ? "（备注）" : comment.kind === "reply" ? "（回复）" : "";
+    const body = comment.body.length > 500 ? `${comment.body.slice(0, 500)}…` : comment.body;
+    return `${who}${tag}: ${body.replace(/\s+/g, " ")}`;
+  });
+}
+
+/**
+ * Post a comment. An @name asks that employee. A message with no @ asks the
+ * current assignee, so a question in the drawer gets an answer instead of
+ * sitting as a note. `/note` posts without asking anyone. Replies are text
+ * only — they never touch a workspace or start a run.
+ */
+async function addWorkComment(
+  context: ForgeDaemonContext,
+  params: Params,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+) {
+  const workItemId = companyWorkItemId(context, params);
+  const item = getWorkItem(context, workItemId);
+  const authorId = stringParam(params, "authorId");
+  const tree = context.company.org.tree(item.companyId);
+  const authorIsEmployee = tree.employees.some((entry) => entry.id === authorId);
+  const comments = commentService(context);
+  const comment = comments.add({
+    workItemId,
+    authorKind: authorIsEmployee ? "employee" : "human",
+    authorId,
+    body: stringParam(params, "body"),
+  });
+  const replies: unknown[] = [];
+  const failures: Array<{ employeeId: string; error: string }> = [];
+  const asked = comment.mentions.filter((id) => id !== authorId);
+  if (comment.kind !== "note" && !authorIsEmployee && asked.length === 0 && item.assigneeId && item.assigneeId !== authorId) {
+    const assignee = tree.employees.find((entry) => entry.id === item.assigneeId && entry.status === "active");
+    if (assignee) asked.push(assignee.id);
+  }
+  for (const employeeId of asked) {
+    const denied = employeeAccessDenied(context, item.companyId, employeeId, authorIsEmployee ? authorId : null);
+    if (denied) {
+      failures.push({ employeeId, error: denied });
+      continue;
+    }
+    try {
+      const body = await employeeReply(context, item, employeeId, comment.body, generateDraft);
+      replies.push(comments.add({ workItemId, authorKind: "employee", authorId: employeeId, body, replyTo: comment.id, kind: "reply" }));
+    } catch (error) {
+      failures.push({ employeeId, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { comment, replies, ...(failures.length ? { failures } : {}) };
+}
+
+async function employeeReply(
+  context: ForgeDaemonContext,
+  item: ReturnType<typeof getWorkItem>,
+  employeeId: string,
+  question: string,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+): Promise<string> {
+  const tree = context.company.org.tree(item.companyId);
+  const employee = tree.employees.find((entry) => entry.id === employeeId);
+  const capability = await employeeCapabilityFor(context, employee);
+  const position = tree.positions.find((entry) => entry.id === employee?.positionId);
+  const artifacts = context.company.work.listArtifacts(item.id);
+  const accepted = (kind: "spec" | "plan") =>
+    artifacts.find((row) => row.kind === kind && row.status === "accepted")?.content ?? "（尚未确认）";
+  const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+  const prompt = [
+    `你是数字员工「${employee?.displayName ?? employeeId}」，岗位：${position?.title ?? capability.role ?? "员工"}。`,
+    ...(capability.systemPrompt ? ["", "## 你的工作要求", clip(capability.systemPrompt, 2_000)] : []),
+    "",
+    "## 工作项",
+    `标题：${item.title}`,
+    `问题：${clip(item.problem, 1_500)}`,
+    `预期结果：${clip(item.expectedOutcome, 800)}`,
+    `已确认规格：${clip(accepted("spec"), 2_000)}`,
+    `已确认计划：${clip(accepted("plan"), 2_000)}`,
+    ...handedDocuments(context, item.id).flatMap((text) => ["", text]),
+    "",
+    "## 讨论记录",
+    ...discussionLines(context, item.id, 15),
+    "",
+    "## 要回答的消息",
+    clip(question, 2_000),
+    "",
+    "用中文简洁回答，只基于上面的信息和你的岗位经验。不要声称已经修改了代码或完成了工作；需要动手时，说明建议的下一步。",
+  ].join("\n");
+  const model = employee?.profile?.modelProfileId;
+  const text = (generateDraft ? await generateDraft(prompt, model) : await generateCompanyDraft(prompt, model)).trim();
+  if (!text) throw new Error("empty reply");
+  return text.slice(0, 4_000);
+}
+
+/** Latest document from each step, so a reply can see a spec that is still waiting for confirmation. */
+function handedDocuments(context: ForgeDaemonContext, workItemId: string): string[] {
+  const outputs = new LifecycleStore(context.store.db, { now: () => new Date().toISOString() }).listOutputs(workItemId);
+  const latest = new Map<string, (typeof outputs)[number]>();
+  for (const output of outputs) latest.set(output.stepId, output);
+  const clip = (text: string) => (text.length > 2_500 ? `${text.slice(0, 2_500)}…` : text);
+  return [...latest.values()].map((output) => `## 已交出：${output.title}（${output.status}）\n${clip(output.bodyMd)}`);
+}
+
+function employeeAccessDenied(
+  context: ForgeDaemonContext,
+  companyId: string,
+  employeeId: string,
+  actorEmployeeId: string | null,
+): string | null {
+  return employeeAccessDenial(context.store.db, companyId, employeeId, actorEmployeeId);
+}
+
+/** An actor id names an employee only when it is one; otherwise it is the human owner. */
+function actorEmployee(context: ForgeDaemonContext, companyId: string, actorId: string | undefined): string | null {
+  if (!actorId) return null;
+  return context.company.org.tree(companyId).employees.some((entry) => entry.id === actorId) ? actorId : null;
 }

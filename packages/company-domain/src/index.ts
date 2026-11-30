@@ -41,6 +41,32 @@ export {
   talentTemplateIdForSeatTitle,
 } from "./organization-service.js";
 export { WorkService } from "./work-service.js";
+export { CommentService, type WorkComment, type WorkCommentKind } from "./comment-service.js";
+export { buildEmployeeScorecards, type EmployeeScorecard } from "./employee-scorecard.js";
+export {
+  employeeAccessDenial,
+  getEmployeeAccess,
+  setEmployeeAccess,
+  type EmployeeAccessMode,
+} from "./employee-access.js";
+export {
+  FLOW_TEMPLATES,
+  FlowError,
+  FlowService,
+  FlowStepMovedError,
+  FLOW_STEP_ROLES,
+  HUMAN_STEP_ROLES,
+  type FlowStepRole,
+  type CompanyFlow,
+  type FlowBinding,
+  type FlowEvent,
+  type FlowHandoff,
+  type FlowMoveResult,
+  type FlowSplitChild,
+  type FlowSplitStatus,
+  type FlowStep,
+  type FlowTemplate,
+} from "./flow-service.js";
 export {
   applyCompanyRunTerminalEvent,
   buildCompanyRunMessage,
@@ -183,3 +209,12 @@ export { validateHandoff } from "./delivery/handoff.js";
 export type { Handoff } from "./delivery/handoff.js";
 
 export { StageGateCoordinator } from "./delivery/stage-gate-coordinator.js";
+export {
+  LifecycleError,
+  LifecycleStore,
+  type MaterialKind,
+  type StepOutput,
+  type StepOutputSource,
+  type StepOutputStatus,
+  type WorkMaterial,
+} from "./lifecycle-store.js";

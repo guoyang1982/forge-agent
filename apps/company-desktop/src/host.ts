@@ -7,7 +7,7 @@ export const COMPANY_WINDOW_OPTIONS = {
   minWidth: 1180,
   minHeight: 720,
   title: "Forge Company",
-  backgroundColor: "#0a1513",
+  backgroundColor: "#f6f7f9",
   webPreferences: {
     contextIsolation: true,
     nodeIntegration: false,

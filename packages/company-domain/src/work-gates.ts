@@ -191,19 +191,22 @@ export class WorkGates {
         | { id: string }
         | undefined;
 
+      // Remember which flow step instance the run belongs to, so a late result
+      // cannot act on the item after it moved to another step.
+      const stepSeq = this.flowStepSeq(input.workItemId);
       if (placeholder) {
         this.db
           .prepare(
-            "UPDATE company_run_links SET run_id = ?, created_at = ? WHERE id = ?",
+            "UPDATE company_run_links SET run_id = ?, created_at = ?, flow_step_seq = ? WHERE id = ?",
           )
-          .run(input.runId, this.clock.now(), placeholder.id);
+          .run(input.runId, this.clock.now(), stepSeq, placeholder.id);
       } else {
         this.db
           .prepare(
             `INSERT INTO company_run_links
-              (id, company_id, work_item_id, run_id, plan_artifact_id, created_at)
+              (id, company_id, work_item_id, run_id, plan_artifact_id, created_at, flow_step_seq)
             VALUES
-              (@id, @companyId, @workItemId, @runId, @planArtifactId, @createdAt)`,
+              (@id, @companyId, @workItemId, @runId, @planArtifactId, @createdAt, @stepSeq)`,
           )
           .run({
             id: newCompanyId("run_link"),
@@ -212,6 +215,7 @@ export class WorkGates {
             runId: input.runId,
             planArtifactId: input.planArtifactId,
             createdAt: this.clock.now(),
+            stepSeq,
           });
       }
 
@@ -233,20 +237,21 @@ export class WorkGates {
   }): void {
     const link = this.db
       .prepare(
-        `SELECT work_item_id AS workItemId
+        `SELECT work_item_id AS workItemId, flow_step_seq AS stepSeq
         FROM company_run_links
         WHERE run_id = ?
-        ORDER BY created_at, id
+        ORDER BY created_at, rowid
         LIMIT 1`,
       )
-      .get(input.runId) as { workItemId: string } | undefined;
+      .get(input.runId) as { workItemId: string; stepSeq: number | null } | undefined;
     if (!link) return;
+    if (this.isStaleForFlow(link.workItemId, link.stepSeq)) return;
     const latest = this.db
       .prepare(
         `SELECT run_id AS runId
         FROM company_run_links
         WHERE work_item_id = ? AND TRIM(run_id) <> ''
-        ORDER BY created_at DESC, id DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT 1`,
       )
       .get(link.workItemId) as { runId: string } | undefined;
@@ -271,6 +276,27 @@ export class WorkGates {
     if (input.outcome === "failed") {
       this.openFixForRun(link.workItemId, input.runId);
     }
+  }
+
+  /** Flow step seq recorded for a run (null for runs started outside a flow). */
+  runStepSeq(runId: string): number | null {
+    const row = this.db
+      .prepare(`SELECT flow_step_seq AS stepSeq FROM company_run_links WHERE run_id = ? LIMIT 1`)
+      .get(runId) as { stepSeq: number | null } | undefined;
+    return row?.stepSeq ?? null;
+  }
+
+  private flowStepSeq(workItemId: string): number | null {
+    const row = this.db
+      .prepare(`SELECT flow_step_id AS stepId, flow_step_seq AS seq FROM company_work_items WHERE id = ?`)
+      .get(workItemId) as { stepId: string | null; seq: number } | undefined;
+    return row?.stepId ? row.seq : null;
+  }
+
+  /** A run from an earlier step instance must not change the item's state. */
+  private isStaleForFlow(workItemId: string, runSeq: number | null): boolean {
+    if (runSeq === null) return false;
+    return this.flowStepSeq(workItemId) !== runSeq;
   }
 
   private failRun(workItemId: string, runId: string): void {
@@ -482,6 +508,62 @@ export class WorkGates {
       throw new Error("artifact not found");
     }
     return artifact;
+  }
+
+  /**
+   * Create a subtask of `parentId` that inherits the parent's accepted spec and
+   * plan (already accepted, scoped by `task`) and is ready for `assigneeId`.
+   */
+  createSplitChild(input: {
+    parentId: string;
+    task: string;
+    assigneeId: string;
+    actorId: string;
+    splitSeq: number;
+  }): WorkItem {
+    const parent = this.getWorkItem(input.parentId);
+    const now = this.clock.now();
+    const created = this.db.transaction(() => {
+      const result = this.insertWorkItemWithIntent({
+        companyId: parent.companyId,
+        projectId: parent.projectId,
+        parentId: parent.id,
+        type: "implementation",
+        title: `${parent.title} · ${input.task.replace(/\s+/g, " ").slice(0, 40)}`,
+        problem: input.task,
+        expectedOutcome: parent.expectedOutcome,
+        ownerId: parent.ownerId,
+        now,
+      });
+      this.db
+        .prepare(
+          `UPDATE company_work_items SET assignee_id = ?, flow_split_seq = ?, state = 'ready', updated_at = ? WHERE id = ?`,
+        )
+        .run(input.assigneeId, input.splitSeq, now, result.item.id);
+      return result;
+    })();
+    for (const artifact of created.artifacts) {
+      persistWorkArtifactFile(this.artifactOptions, artifact, this.db);
+    }
+    for (const kind of ["spec", "plan"] as const) {
+      const accepted = this.db
+        .prepare(
+          `SELECT content FROM company_work_artifacts
+           WHERE work_item_id = ? AND kind = ? AND status = 'accepted'
+           ORDER BY version DESC LIMIT 1`,
+        )
+        .get(parent.id, kind) as { content: string } | undefined;
+      if (!accepted?.content) continue;
+      const label = kind === "spec" ? "规格" : "计划";
+      const draft = this.upsertDraft({
+        workItemId: created.item.id,
+        kind,
+        content: [`# 本子任务`, input.task, ``, `只负责上面这部分；其余部分由同事并行完成。`, ``, `# 原${label}`, accepted.content].join("\n"),
+        actorId: input.actorId,
+      });
+      this.acceptArtifact({ artifactId: draft.id, actorId: input.actorId });
+    }
+    return this.getWorkItem(created.item.id);
   }
 
   private inheritAcceptedDrafts(

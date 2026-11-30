@@ -1,5 +1,6 @@
 export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.get",
+  "company.list",
   "company.workflows.capabilities",
   "company.workflows.start",
   "company.workflows.researchStatus",
@@ -36,6 +37,24 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.delivery.gates.snapshot",
   "company.delivery.gates.decide",
   "company.delivery.gates.latest",
+  "company.flows.list",
+  "company.flows.create",
+  "company.flows.update",
+  "company.projects.setFlow",
+  "company.workItems.flowStart",
+  "company.workItems.flowMove",
+  "company.workItems.flowAdvance",
+  "company.workItems.flowHistory",
+  "company.comments.list",
+  "company.comments.add",
+  "company.employees.accessGet",
+  "company.employees.accessSet",
+  "company.board.get",
+  "company.workItems.lifecycle",
+  "company.workItems.act",
+  "company.workItems.register",
+  "company.materials.add",
+  "company.materials.remove",
 ]);
 
 export type CompanyIpc = {
