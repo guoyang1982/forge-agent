@@ -15,6 +15,50 @@ function bootDb(): Database.Database {
 }
 
 describe("AutomationStore", () => {
+  it("fires a one-shot wakeup once, then disables it", () => {
+    const store = new AutomationStore(bootDb());
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const row = store.create({
+      name: "Wake",
+      cwd: "/tmp/proj",
+      trigger: { type: "wakeup", at, maxFires: 1, fired: 0 },
+      prompt: "check CI",
+      sessionMode: "resume",
+      resumeSessionId: "s1",
+      enabled: true,
+    });
+    expect(row.trigger).toEqual({ type: "wakeup", at, maxFires: 1, fired: 0 });
+    expect(row.nextRunAt).toBe(at);
+    expect(store.listEnabledScheduled().map((a) => a.id)).toContain(row.id);
+
+    const fired = store.recordWakeupFire(row.id)!;
+    expect(fired.enabled).toBe(false);
+    expect(fired.nextRunAt).toBeUndefined();
+    expect(store.listEnabledScheduled().map((a) => a.id)).not.toContain(row.id);
+  });
+
+  it("repeats a wakeup every N minutes until maxFires", () => {
+    const store = new AutomationStore(bootDb());
+    const at = new Date(Date.now() + 60_000).toISOString();
+    const row = store.create({
+      name: "Poll",
+      cwd: "/tmp/proj",
+      trigger: { type: "wakeup", at, everyMinutes: 10, maxFires: 3, fired: 0 },
+      prompt: "check",
+      enabled: true,
+    });
+    const t0 = new Date("2030-01-01T00:00:00Z");
+    const first = store.recordWakeupFire(row.id, t0)!;
+    expect(first.trigger).toMatchObject({ fired: 1, everyMinutes: 10 });
+    expect(first.nextRunAt).toBe("2030-01-01T00:10:00.000Z");
+    expect(first.enabled).toBe(true);
+    store.recordWakeupFire(row.id, t0);
+    const last = store.recordWakeupFire(row.id, t0)!;
+    expect(last.trigger).toMatchObject({ fired: 3 });
+    expect(last.enabled).toBe(false);
+    expect(last.nextRunAt).toBeUndefined();
+  });
+
   it("creates cron automation with next_run_at", () => {
     const store = new AutomationStore(bootDb());
     const row = store.create({
@@ -228,7 +272,7 @@ describe("AutomationStore", () => {
       enabled: true,
     });
 
-    const enabled = store.listEnabledCron();
+    const enabled = store.listEnabledScheduled();
     expect(enabled).toHaveLength(1);
     expect(enabled[0].name).toBe("Cron on");
   });

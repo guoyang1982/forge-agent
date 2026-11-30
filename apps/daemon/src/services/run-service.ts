@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type {
   AgentEvent,
+  AutomationRecord,
   ChatMessage,
   ForgeConfig,
   RunRequest,
@@ -21,8 +22,11 @@ import {
   countParsedDocumentAttachments,
   buildUserMessageContent,
   runReActLoop,
+  compactSources,
+  receiptSource,
 } from "@forge/agent-core";
-import { LlmClient, LlmError } from "@forge/llm";
+import { LlmClient, LlmError, classifyLlmFailure } from "@forge/llm";
+import { withFailureHint } from "./failure-hint.js";
 import { sanitizeMemoryContent } from "@forge/memory";
 import { WorkspaceGuard, createWorkspaceSnapshot } from "@forge/workspace";
 import type { WorkspaceGuard as WorkspaceGuardType } from "@forge/workspace";
@@ -44,12 +48,16 @@ import type { CancelService } from "./cancel-service.js";
 import {
   createNetworkConfirmHandler,
   createCommandConfirmHandler,
+  createWakeupConfirmHandler,
   createSoftwareConfirmHandler,
 } from "./network-confirm.js";
 import type { NetworkConfirmRequest, SoftwareConfirmRequest, ToolRegistry } from "@forge/tools";
 import {
+  applyWaveCheckpoint,
+  buildWaveCheckpointPrompt,
   markStepsStatus,
   parseModelTalentDispatchDraft,
+  parseWaveCheckpoint,
   planToDispatchPlanEvent,
   planToPlanUpdateItems,
   resolveTalentDispatchPlan,
@@ -58,6 +66,8 @@ import {
   talentExecutionWaves,
   type ModelTalentDispatchDraft,
   type RunPlan,
+  type RunPlanStep,
+  type WaveCheckpointDecision,
 } from "@forge/run-orchestrator";
 import {
   buildTalentAgentMemoryBlock,
@@ -89,6 +99,9 @@ import {
 import { permissionService } from "./permission-service.js";
 import { ensureExternalRuntimesRegistered } from "./external-runtimes.js";
 import { getExternalRuntime } from "./external-runtime-registry.js";
+import { runExternalWithRetry } from "./external-runtime-retry.js";
+import { attachWakeupTool, type SessionWakeupRequest } from "./session-wakeup.js";
+import type { InboxStore } from "./inbox-service.js";
 import { buildExternalHistoryContext } from "./external-runtime-history.js";
 import { createMcpServerRequestHandler } from "./mcp-permission.js";
 import type { RuntimePolicy } from "@forge/agent-profile";
@@ -98,6 +111,10 @@ export interface RunServiceDeps {
   sessions: SessionStore;
   getRuntime: () => Promise<ForgeRuntime>;
   cancelService: CancelService;
+  /** Enables the agent's `schedule_wakeup` tool; absent in contexts without an automation scheduler. */
+  scheduleWakeup?: (req: SessionWakeupRequest) => Promise<AutomationRecord>;
+  cancelWakeups?: (input: { sessionId: string; cwd: string; wakeupId?: string }) => Promise<number>;
+  inbox?: InboxStore;
 }
 
 /** Bridge used by the durable execution legacy adapter. */
@@ -146,6 +163,24 @@ export async function handleRun(
   // calls it so a mid-wave error/abort never leaks files into the workspace.
   let cleanupDispatchArtifacts: (() => void) | undefined;
 
+  // Unattended runs report through their automation record; interactive ones land here.
+  const recordInbox = (event: AgentEvent) => {
+    if (!deps.inbox) return;
+    try {
+      if (event.type === "error" && !req.automationRun) {
+        deps.inbox.record({ sessionId, kind: "run_failed", title: "运行失败", detail: event.message });
+      } else if (event.type === "permission_request" && req.automationRun) {
+        deps.inbox.record({
+          sessionId,
+          kind: "approval_waiting",
+          title: `自动运行等待确认：${req.automationRun.name ?? "自动化"}`,
+          detail: event.summary,
+        });
+      }
+    } catch (error) {
+      console.warn("[forge] failed to record inbox item", error);
+    }
+  };
   const runEmit = (event: AgentEvent) => {
     const normalized =
       event.type === "session_start" || event.type === "done"
@@ -160,6 +195,7 @@ export async function handleRun(
     } catch (error) {
       console.warn("[forge] failed to persist session event", error);
     }
+    recordInbox(normalized);
     emit(normalized);
   };
   // Register before publishing session_start so clients can immediately cancel
@@ -328,13 +364,16 @@ export async function handleRun(
         role: "user",
         content: buildUserMessageContent(req.message, req.attachments, true),
       });
-      const result = await externalRuntime.run({
-        cwd: absCwd,
-        sessionId,
-        request: req,
-        priorHistory,
-        signal: abort.signal,
-        emit: runEmit,
+      const result = await runExternalWithRetry({
+        runner: externalRuntime,
+        context: {
+          cwd: absCwd,
+          sessionId,
+          request: req,
+          priorHistory,
+          signal: abort.signal,
+          emit: runEmit,
+        },
       });
       if (result.finalText) {
         deps.sessions.appendMessage(sessionId, {
@@ -360,6 +399,7 @@ export async function handleRun(
     });
     const {
       messages: freshMessages,
+      contextSources,
       registry,
       mcpClients,
       releaseMcp: release,
@@ -478,6 +518,33 @@ export async function handleRun(
         reason: "员工档案没有 system_prompt（人设），本轮未注入人才包身份",
       });
     }
+    // Channel and company runs have no one to approve a wake-up and their own scheduling.
+    if (deps.scheduleWakeup && deps.cancelWakeups && !req.channelRun && !req.companyWorkItemId) {
+      attachWakeupTool(registry, {
+        sessionId,
+        cwd: absCwd,
+        runtime: req.runtime?.provider,
+        confirm: req.automationRun ? undefined : createWakeupConfirmHandler(runEmit, sessionId, abort.signal),
+        schedule: deps.scheduleWakeup,
+        cancel: deps.cancelWakeups,
+      });
+    }
+    const systemContent = initial[0]?.role === "system" ? initial[0].content : "";
+    runEmit({
+      type: "context_receipt",
+      schemaVersion: 1,
+      sources: compactSources([
+        ...contextSources,
+        receiptSource("persona", companyPersonaLoaded ? personaPrompt : "", personaLabel || undefined),
+        receiptSource(
+          "history",
+          historyPack.messages.length ? JSON.stringify(historyPack.messages) : "",
+          `${historyPack.messages.length} messages${historyPack.truncated ? ", truncated" : ""}`,
+        ),
+      ]),
+      systemPromptChars: typeof systemContent === "string" ? systemContent.length : JSON.stringify(systemContent).length,
+      toolCount: registry.definitions.length,
+    });
     // The current user message is persisted just below. Establish the replay
     // baseline now so cancellation during intent planning cannot append the
     // entire initial prompt (and duplicate that user message) in the catch path.
@@ -802,6 +869,7 @@ export async function handleRun(
         assignments.map((a) => [a.activeTalent.hired.mention.toLowerCase(), a]),
       );
       const results: TalentResult[] = [];
+      const revisedTasks = new Map<string, string>();
       const waves = talentExecutionWaves(plan);
       const waveTotal = waves.length;
       for (let waveIdx = 0; waveIdx < waves.length; waveIdx++) {
@@ -837,10 +905,12 @@ export async function handleRun(
             : undefined;
         const waveResults = await Promise.all(
           wave.map((step) => {
-            const assignment = byMention.get((step.mention ?? "").toLowerCase());
-            if (!assignment) {
+            const base = byMention.get((step.mention ?? "").toLowerCase());
+            if (!base) {
               throw new Error(`RunPlan step ${step.id} missing talent @${step.mention}`);
             }
+            const revisedTask = revisedTasks.get(step.id);
+            const assignment = revisedTask ? { ...base, task: revisedTask } : base;
             return runTalentSubagent({
               assignment,
               taskContextPrefix: prior || undefined,
@@ -877,6 +947,30 @@ export async function handleRun(
             : persistWaveArtifacts(absCwd, dispatchTurnIndex, waveResults)),
         );
         plan = markStepsStatus(plan, waveIds, "done");
+        if (!isLastWave && config.dispatch?.waveCheckpoint !== false) {
+          const remaining = waves.slice(waveIdx + 1).flat();
+          const checkpoint = await runWaveCheckpoint({
+            config,
+            userMessage: req.message,
+            results,
+            remaining,
+            signal: abort.signal,
+          });
+          plan = applyWaveCheckpoint(plan, remaining.map((s) => s.id), checkpoint);
+          for (const [stepId, task] of Object.entries(checkpoint.taskUpdates)) {
+            revisedTasks.set(stepId, task);
+          }
+          if (checkpoint.decision === "stop") {
+            runEmit({ type: "status", phase: "model", message: `团队负责人提前收尾：${checkpoint.reason}` });
+            waves.length = waveIdx + 1;
+          } else if (Object.keys(checkpoint.taskUpdates).length) {
+            runEmit({
+              type: "status",
+              phase: "model",
+              message: `团队负责人根据前序结果调整了 ${Object.keys(checkpoint.taskUpdates).length} 项后续任务${checkpoint.reason ? `：${checkpoint.reason}` : ""}`,
+            });
+          }
+        }
         runEmit({ type: "plan_update", items: planToPlanUpdateItems(plan) });
         persistDispatchPlan(plan);
       }
@@ -900,7 +994,9 @@ export async function handleRun(
       initialLen = initial.length;
     }
 
+    deps.cancelService.openSteer(sessionId, abort);
     const output = await runReActLoop({
+      drainSteerMessages: () => deps.cancelService.drainSteer(sessionId),
       config,
       guard,
       messages: loopMessages,
@@ -1026,11 +1122,19 @@ export async function handleRun(
       });
     }
     if (e instanceof LlmError) {
-      runEmit({ type: "error", message: e.message });
+      const failure = classifyLlmFailure(e);
+      runEmit({
+        type: "error",
+        message: withFailureHint(e.message, failure.hint),
+        reason: failure.reason,
+        retryable: failure.retryable,
+      });
     }
     await finalizeTalentRun("failed", e instanceof Error ? e.message : String(e));
     throw e;
   } finally {
+    const unapplied = deps.cancelService.closeSteer(sessionId, abort);
+    if (unapplied.length) runEmit({ type: "steer_returned", messages: unapplied });
     permissionService.cancelSession(sessionId);
     deps.cancelService.clearRun(sessionId, abort);
     releaseMcp?.();
@@ -1382,6 +1486,44 @@ function extractFirstJsonObject(text: string): string | undefined {
 interface TalentAssignment {
   activeTalent: ActiveTalent;
   task: string;
+}
+
+/**
+ * Between dispatch waves, let the coordinator re-decide the remaining plan
+ * from what the finished waves produced. Any failure keeps the plan as-is.
+ */
+async function runWaveCheckpoint(input: {
+  config: ForgeConfig;
+  userMessage: string;
+  results: TalentResult[];
+  remaining: RunPlanStep[];
+  signal: AbortSignal;
+}): Promise<WaveCheckpointDecision> {
+  const keep: WaveCheckpointDecision = { decision: "continue", reason: "", taskUpdates: {} };
+  try {
+    const response = await new LlmClient(input.config.model).chat({
+      messages: [
+        {
+          role: "user",
+          content: buildWaveCheckpointPrompt({
+            userMessage: input.userMessage,
+            results: input.results.map((r) => ({
+              displayName: r.activeTalent.hired.displayName,
+              task: r.task,
+              result: r.result,
+            })),
+            remaining: input.remaining,
+          }),
+        },
+      ],
+      tools: [],
+      signal: input.signal,
+    });
+    return parseWaveCheckpoint(response.text ?? "", input.remaining);
+  } catch (e) {
+    if (input.signal.aborted) throw e;
+    return keep;
+  }
 }
 
 interface TalentResult {

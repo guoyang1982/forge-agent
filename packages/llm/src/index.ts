@@ -9,6 +9,7 @@ import {
   sanitizeMessagesForTextOnlyApi,
 } from "@forge/protocol";
 import { LlmError } from "./errors.js";
+import { classifyLlmFailure, isNetworkFailure, retryDelayMs } from "./failure.js";
 import {
   applySseChunk,
   bodyLooksLikeSse,
@@ -26,6 +27,13 @@ import {
 } from "./usage.js";
 
 export { LlmError } from "./errors.js";
+export {
+  classifyLlmFailure,
+  classifyRuntimeErrorText,
+  retryDelayMs,
+  type LlmFailure,
+  type LlmFailureReason,
+} from "./failure.js";
 export {
   estimateLlmCostMicroUsd,
   estimateLlmUsage,
@@ -68,8 +76,93 @@ function requestAbortSignal(userSignal?: AbortSignal): AbortSignal {
   return AbortSignal.any([userSignal, timeoutSignal]);
 }
 
+export interface LlmRetryPolicy {
+  /** Total attempts including the first; 1 disables retries. */
+  maxAttempts: number;
+  baseDelayMs: number;
+}
+
+const DEFAULT_RETRY: LlmRetryPolicy = { maxAttempts: 3, baseDelayMs: 1_000 };
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class LlmClient {
-  constructor(private config: LlmModelConfig) {}
+  private readonly retry: LlmRetryPolicy;
+
+  constructor(
+    private config: LlmModelConfig,
+    options: { retry?: Partial<LlmRetryPolicy> } = {},
+  ) {
+    this.retry = { ...DEFAULT_RETRY, ...options.retry };
+  }
+
+  /**
+   * POST a completion request, retrying transient failures (rate limits, 5xx,
+   * dropped connections) before any response body is consumed. Once a stream
+   * starts, deltas have reached the caller and the request is never replayed.
+   * Returns the last response, ok or not; throws only on transport failure.
+   */
+  private async post(
+    body: Record<string, unknown>,
+    options: Pick<LlmChatOptions, "signal" | "onStreamStatus">,
+  ): Promise<Response> {
+    for (let attempt = 1; ; attempt += 1) {
+      let res: Response | undefined;
+      let failure: unknown;
+      try {
+        res = await fetch(`${this.config.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.config.apiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: requestAbortSignal(options.signal),
+        });
+      } catch (e) {
+        if (options.signal?.aborted || !isNetworkFailure(e)) throw e;
+        failure = e;
+      }
+      if (attempt >= this.retry.maxAttempts) {
+        if (res) return res;
+        throw new LlmError(
+          `无法连接模型服务（${this.config.baseUrl}）：${failure instanceof Error ? failure.message : String(failure)}`,
+          0,
+          "network",
+        );
+      }
+      let label: string;
+      if (res) {
+        if (res.ok) return res;
+        const peek = await res.clone().text();
+        if (!classifyLlmFailure(LlmError.fromHttp(res.status, peek)).retryable) return res;
+        label = String(res.status);
+      } else {
+        label = "网络中断";
+      }
+      const delay = retryDelayMs(attempt, this.retry.baseDelayMs, res?.headers.get("retry-after"));
+      options.onStreamStatus?.(
+        `模型服务暂时不可用（${label}），${Math.ceil(delay / 1000)} 秒后第 ${attempt} 次重试…`,
+      );
+      await sleep(delay, options.signal);
+    }
+  }
 
   async chat(options: LlmChatOptions): Promise<LlmChatResult> {
     const apiMessages = options.supportsVision
@@ -103,15 +196,7 @@ export class LlmClient {
       );
     }
 
-    const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: requestAbortSignal(options.signal),
-    });
+    const res = await this.post(body, options);
 
     if (!res.ok) {
       const errText = await res.text();
@@ -126,15 +211,7 @@ export class LlmClient {
           ...body,
           messages: stripped.map(toApiMessage),
         };
-        const retryRes = await fetch(`${this.config.baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${this.config.apiKey}`,
-          },
-          body: JSON.stringify(retryBody),
-          signal: requestAbortSignal(options.signal),
-        });
+        const retryRes = await this.post(retryBody, options);
         if (retryRes.ok) {
           return this.parseCompletionResponse(retryRes, options);
         }

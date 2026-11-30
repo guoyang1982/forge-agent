@@ -24,6 +24,7 @@
     "@forge/config": "workspace:*",
     "@forge/connectors": "workspace:*",
     "@forge/context": "workspace:*",
+    "@forge/evals": "workspace:*",
     "@forge/event-store": "workspace:*",
     "@forge/execution": "workspace:*",
     "@forge/agent-profile": "workspace:*",

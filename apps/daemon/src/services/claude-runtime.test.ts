@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type AgentEvent, type RunRequest } from "@forge/protocol";
 import {
   applyClaudeNdjsonMessage,
@@ -324,5 +324,47 @@ describe("claude stdio permission stdin", () => {
     };
     expect(resolveClaudeRuntimePermissionMode(company)).toBe("bypassPermissions");
     expect(claudeStdioKeepsStdinOpen(company)).toBe(false);
+  });
+});
+
+describe("Claude Code steering", () => {
+  it("wraps a steer as a user message on the stream", async () => {
+    const { buildClaudeSteerMessage } = await import("./claude-runtime.js");
+    expect(JSON.parse(buildClaudeSteerMessage("顺便加测试"))).toEqual({
+      type: "user",
+      message: { role: "user", content: "[用户在任务执行中补充]\n顺便加测试" },
+      parent_tool_use_id: null,
+    });
+  });
+
+  it("waits for one result per message, or ends after a quiet period", async () => {
+    vi.useFakeTimers();
+    try {
+      const { createClaudeTurnTracker } = await import("./claude-runtime.js");
+      let done = 0;
+      const plain = createClaudeTurnTracker({ quietMs: 1000, onDone: () => done++ });
+      plain.result();
+      expect(done).toBe(1);
+
+      done = 0;
+      const steered = createClaudeTurnTracker({ quietMs: 1000, onDone: () => done++ });
+      steered.steered();
+      steered.result();
+      expect(done).toBe(0);
+      steered.activity();
+      vi.advanceTimersByTime(5000);
+      expect(done).toBe(0);
+      steered.result();
+      expect(done).toBe(1);
+
+      done = 0;
+      const folded = createClaudeTurnTracker({ quietMs: 1000, onDone: () => done++ });
+      folded.steered();
+      folded.result();
+      vi.advanceTimersByTime(1000);
+      expect(done).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

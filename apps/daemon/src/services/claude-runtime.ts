@@ -12,7 +12,16 @@ import type {
   RuntimeModelSummary,
 } from "@forge/protocol";
 import { loadConfig } from "@forge/config";
+import { classifyRuntimeErrorText } from "@forge/llm";
 import { expandRunPromptText } from "./acp-prompt.js";
+import { withFailureHint } from "./failure-hint.js";
+import { invalidateCli, resolveCli } from "./cli-binary.js";
+import { registerExternalSteer } from "./external-steer.js";
+
+/** Resolved `claude` binary; `FORGE_CLAUDE_PATH` overrides discovery. */
+export function claudeCommand(): string {
+  return resolveCli("claude", { envVar: "FORGE_CLAUDE_PATH" })?.path ?? "claude";
+}
 import { CliPrewarmPool, type WarmCliProcess } from "./cli-prewarm-pool.js";
 import {
   buildClaudeApprovalSummary,
@@ -190,6 +199,48 @@ function buildClaudeUserMessage(request: RunRequest, priorHistory?: string): str
     },
     parent_tool_use_id: null,
   });
+}
+
+/** A mid-run user message on the same stream-json session. */
+export function buildClaudeSteerMessage(text: string): string {
+  return JSON.stringify({
+    type: "user",
+    message: { role: "user", content: `[用户在任务执行中补充]\n${text}` },
+    parent_tool_use_id: null,
+  });
+}
+
+/**
+ * Claude Code answers each user message on the stream with its own `result`.
+ * When steers were sent, the turn ends after the extra results arrive — or,
+ * should the CLI fold a steer into the running turn instead, once the stream
+ * has been quiet for `quietMs` after a result.
+ */
+export function createClaudeTurnTracker(options: { quietMs: number; onDone: () => void }) {
+  let expected = 1;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+  };
+  return {
+    steered() {
+      expected += 1;
+    },
+    activity() {
+      clear();
+    },
+    result() {
+      clear();
+      expected -= 1;
+      if (expected <= 0) {
+        options.onDone();
+        return;
+      }
+      timer = setTimeout(options.onDone, options.quietMs);
+    },
+    dispose: clear,
+  };
 }
 
 function buildClaudeControlResponse(
@@ -589,7 +640,11 @@ export function applyClaudeNdjsonMessage(
       emitStatus(options, `Claude Code API 重试中${attempt ? `（${attempt}）` : ""}: ${error}`);
     } else if (subtype === "error") {
       const error = readString(value, ["error", "message"]) ?? "运行失败";
-      options.emit({ type: "warning", sessionId: options.sessionId, message: `Claude Code: ${error}` });
+      options.emit({
+        type: "warning",
+        sessionId: options.sessionId,
+        message: withFailureHint(`Claude Code: ${error}`, classifyRuntimeErrorText(error).hint),
+      });
     }
     return;
   }
@@ -639,7 +694,10 @@ export function applyClaudeNdjsonMessage(
       options.emit({
         type: "warning",
         sessionId: options.sessionId,
-        message: `Claude Code: ${result ?? "运行失败"}`,
+        message: withFailureHint(
+          `Claude Code: ${result ?? "运行失败"}`,
+          result ? classifyRuntimeErrorText(result).hint : undefined,
+        ),
       });
     }
   }
@@ -756,11 +814,12 @@ function claudeProcessRunning(child: ChildProcess): boolean {
 
 async function openClaudeStdio(options: ClaudeRuntimeOptions): Promise<ClaudeWarmHandle> {
   const args = buildClaudeArgs(options.request);
-  const child = spawn("claude", args, {
+  const child = spawn(claudeCommand(), args, {
     cwd: options.cwd,
     env: buildClaudeProcessEnv(),
     stdio: ["pipe", "pipe", "pipe"],
   }) as ChildProcessWithoutNullStreams;
+  child.once("error", () => invalidateCli("claude"));
   const stderr = { value: "" };
   child.stderr.on("data", (chunk: Buffer) => {
     stderr.value += chunk.toString("utf8");
@@ -875,6 +934,22 @@ async function runClaudeWarmTurn(
   };
   let turnFinished: () => void = () => {};
   let turnFailed: (error: Error) => void = () => {};
+  // Once the turn is over, a late steer would leak into the next turn on this warm process.
+  let turnDone = false;
+  const turn = createClaudeTurnTracker({
+    quietMs: 20_000,
+    onDone: () => {
+      turnDone = true;
+      turnFinished();
+    },
+  });
+  const unregisterSteer = registerExternalSteer(options.sessionId, async (message) => {
+    if (turnDone || !handle.child.stdin.writable) return false;
+    handle.child.stdin.write(`${buildClaudeSteerMessage(message)}\n`);
+    turn.steered();
+    options.emit({ type: "steer_applied", sessionId: options.sessionId, message });
+    return true;
+  });
 
   try {
     const done = new Promise<void>((resolve, reject) => {
@@ -888,6 +963,7 @@ async function runClaudeWarmTurn(
       turnFinished = () => finish(resolve);
       turnFailed = (error: Error) => finish(() => reject(error));
       onLine = (line: string) => {
+        turn.activity();
         try {
           const parsed = JSON.parse(line);
           applyClaudeNdjsonMessage(
@@ -900,7 +976,7 @@ async function runClaudeWarmTurn(
           );
           if (isRecord(parsed) && parsed.type === "result") {
             sawResult = true;
-            turnFinished();
+            turn.result();
           }
         } catch {
           if (shouldTreatClaudeStdoutLineAsAssistant(line)) {
@@ -919,6 +995,8 @@ async function runClaudeWarmTurn(
     }
     return { sessionId: options.sessionId, finalText: finalText.value };
   } finally {
+    unregisterSteer();
+    turn.dispose();
     options.signal?.removeEventListener("abort", abort);
     if (onLine) handle.lines.off("line", onLine);
     handle.child.off("error", onError);
@@ -932,11 +1010,12 @@ async function runClaudeOneShot(options: ClaudeRuntimeOptions): Promise<RunResul
   const args = buildClaudeArgs(options.request, options.priorHistory);
   const useStdioPermissions = usesClaudeStdioPermissions(options.request);
   emitStatus(options, "Claude Code turn 启动中…");
-  const child = spawn("claude", args, {
+  const child = spawn(claudeCommand(), args, {
     cwd: options.cwd,
     env: buildClaudeProcessEnv(),
     stdio: useStdioPermissions ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
   }) as ChildProcessWithoutNullStreams | ChildProcess;
+  child.once("error", () => invalidateCli("claude"));
   const pipedChild = useStdioPermissions
     ? (child as ChildProcessWithoutNullStreams)
     : null;

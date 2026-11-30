@@ -83,6 +83,32 @@ export function createCommandConfirmHandler(
   };
 }
 
+/**
+ * Confirm an agent-requested session wake-up. Deliberately separate from the
+ * command handler: "always allow commands" must not approve scheduling, and
+ * approving a wake-up must never widen command permissions.
+ */
+export function createWakeupConfirmHandler(
+  emit: (event: AgentEvent) => void,
+  sessionId: string,
+  signal?: AbortSignal,
+): (summary: string) => Promise<boolean> {
+  return async (summary) => {
+    const id = randomUUID();
+    emit({
+      type: "permission_request",
+      sessionId,
+      id,
+      kind: "automation",
+      summary,
+      detail: { summary },
+    });
+    const decision = await permissionService.waitForResponse(id, { sessionId, signal });
+    emitPermissionDismissedIfNeeded(emit, sessionId, id, decision);
+    return decision.approved;
+  };
+}
+
 export function handlePermissionResponse(params: unknown): { ok: boolean } {
   const body = params as {
     id?: string;

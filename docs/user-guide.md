@@ -204,6 +204,8 @@ forge status
 
 ## 相关文档
 
+- [Forge Company 使用指南](company-guide.md)：流程、部门路由与拆分、讨论区、员工权限和交付看板
+
 - [配置参考](configuration.md)
 - [人才中心与团队派活](talent-center.md)
 - [Agent 能力与边界](agent-capabilities.md)

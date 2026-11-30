@@ -48,6 +48,8 @@ import type { WorkspaceGuard } from "@forge/workspace";
 import { attachPublishTool } from "./services/publish-tool.js";
 import {
   buildInitialMessages,
+  compactSources,
+  receiptSource,
   buildUserMessageContent,
   countImagesInUserContent,
   countParsedDocumentAttachments,
@@ -56,6 +58,7 @@ import {
 import type {
   AutomationRunContext,
   ChatMessage,
+  ContextReceiptSource,
   ForgeConfig,
   RunAttachment,
 } from "@forge/protocol";
@@ -204,6 +207,7 @@ export async function prepareRunContext(options: {
   mcpServerRequestHandler?: McpServerRequestHandler;
 }): Promise<{
   messages: Awaited<ReturnType<typeof buildInitialMessages>>;
+  contextSources: ContextReceiptSource[];
   registry: ToolRegistry;
   mcpToolCount: number;
   mcpClients: McpClient[];
@@ -404,6 +408,19 @@ export async function prepareRunContext(options: {
   const documentFilesInTurn =
     countParsedDocumentAttachments(attachments) > 0;
 
+  const skillCatalogBlock = formatSkillCatalog(allSkills);
+  const skillBlock = preloadedSkill
+    ? formatActiveSkillBlock(preloadedSkill, bundledFiles)
+    : undefined;
+  const contextSources = compactSources([
+    receiptSource("agents_md", formatted.agentsMd),
+    receiptSource("git_status", formatted.gitStatus),
+    receiptSource("files", formatted.extraFiles),
+    receiptSource("skill_catalog", skillCatalogBlock),
+    receiptSource("active_skill", skillBlock, preloadedSkill?.id),
+    receiptSource("hooks", hookContextBlock, hooksApplied.join(",") || undefined),
+    receiptSource("memory", memoryBlock),
+  ]);
   const messages = await buildInitialMessages(
     options.guard,
     options.message,
@@ -411,10 +428,8 @@ export async function prepareRunContext(options: {
       agentsMd: formatted.agentsMd,
       gitStatus: formatted.gitStatus,
       extraFiles: formatted.extraFiles,
-      skillCatalogBlock: formatSkillCatalog(allSkills),
-      skillBlock: preloadedSkill
-        ? formatActiveSkillBlock(preloadedSkill, bundledFiles)
-        : undefined,
+      skillCatalogBlock,
+      skillBlock,
       hookContextBlock: hookContextBlock || undefined,
       memoryBlock: memoryBlock || undefined,
       fileWriteTools: useMcpFileWrite ? "mcp" : "builtin",
@@ -428,6 +443,7 @@ export async function prepareRunContext(options: {
 
   return {
     messages,
+    contextSources,
     registry,
     mcpToolCount,
     mcpClients,

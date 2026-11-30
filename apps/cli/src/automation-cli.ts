@@ -68,6 +68,12 @@ function formatTrigger(automation: AutomationRecord): string {
   if (automation.trigger.type === "cron") {
     return automation.trigger.cron;
   }
+  if (automation.trigger.type === "wakeup") {
+    const { at, everyMinutes, fired, maxFires } = automation.trigger;
+    return everyMinutes
+      ? `wakeup ${at} every ${everyMinutes}m (${fired}/${maxFires})`
+      : `wakeup ${at}`;
+  }
   return "manual";
 }
 

@@ -78,8 +78,8 @@ describe("company renderer guardrails", () => {
     expect(css).toMatch(/--bg:\s*#f6f7f9/i);
   });
 
-  it("lays out the board, drawer, overview, organization and flow settings", () => {
-    for (const page of ["board", "overview", "organization", "flows"]) {
+  it("lays out the board, drawer, overview, projects, organization and flow settings", () => {
+    for (const page of ["board", "overview", "projects", "organization", "flows"]) {
       expect(markup).toMatch(new RegExp(`data-page="${page}"`));
       expect(markup).toMatch(new RegExp(`data-nav="${page}"`));
     }
@@ -102,6 +102,8 @@ describe("company renderer guardrails", () => {
     expect(app).toContain("data-read");
     expect(app).toContain("data-drag-item");
     expect(app).toContain("data-drop-step");
+    expect(app).toContain("mountFlowcharts");
+    expect(app).toContain("./flowchart.js");
     expect(app).toContain("data-edit-employee");
     expect(app).toMatch(/async function openItem[\s\S]*?showPage\("board"\)/);
   });
@@ -124,5 +126,57 @@ describe("company renderer guardrails", () => {
 
   it("does not offer L3 or L4 autonomy when hiring", () => {
     expect(markup).not.toMatch(/<option[^>]+value=["'](?:3|4)["']/);
+  });
+
+  it("closes the org loop with open seat, offboard, and L0-L2 autonomy", () => {
+    expect(markup).toContain('id="seatForm"');
+    expect(markup).toContain('id="hireAutonomy"');
+    expect(markup).toContain('id="bindAutonomy"');
+    expect(markup).toContain('id="offboardEmployee"');
+    expect(app).toContain("company.organization.openSeat");
+    expect(app).toContain("company.employees.offboard");
+    expect(app).toContain("company.employees.setAutonomy");
+  });
+
+  it("lets operators create departments and move employees between them", () => {
+    expect(markup).toContain('id="departmentForm"');
+    expect(markup).toContain('id="bindDepartment"');
+    expect(app).toContain("company.organization.createDepartment");
+    expect(app).toContain("company.employees.moveDepartment");
+  });
+
+  it("splits organization into people and staffing panels", () => {
+    expect(markup).toContain('data-org-tab="people"');
+    expect(markup).toContain('data-org-tab="staffing"');
+    expect(markup).not.toContain('data-org-tab="projects"');
+    expect(markup).toContain('data-org-panel="people"');
+    expect(app).toContain("setOrgTab");
+  });
+
+  it("gives projects their own page with flow and workspace on each card", () => {
+    const nav = markup.slice(markup.indexOf('class="nav-list"'), markup.indexOf('class="rail-foot"'));
+    const order = ["overview", "board", "projects", "organization", "flows"].map((page) => nav.indexOf(`data-nav="${page}"`));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(markup).toContain('id="projectForm"');
+    expect(markup).toContain('id="newProjectWorkspace"');
+    expect(app).toContain("data-project-flow");
+    expect(app).toContain("data-project-workspace");
+    expect(app).toContain("company.projects.bindWorkspaces");
+  });
+
+  it("registers ideas on their own page instead of stacking a form over the current one", () => {
+    const page = markup.slice(markup.indexOf('data-page="newItem"'), markup.indexOf('data-page="overview"'));
+    expect(page).toContain('id="newItemForm"');
+    expect(app).toContain('showPage("newItem")');
+  });
+
+  it("keeps flow switching separate from create-from-template", () => {
+    expect(markup).toContain('id="flowSelect"');
+    expect(markup).toContain('id="templateSelect"');
+    expect(markup).not.toContain('id="newFlowBtn"');
+    expect(app).toContain("selectFlowById");
+    expect(app).toContain("createFlowFromTemplate");
+    expect(app).toMatch(/target\.id === "flowSelect"/);
+    expect(app).toMatch(/target\.id === "templateSelect"/);
   });
 });

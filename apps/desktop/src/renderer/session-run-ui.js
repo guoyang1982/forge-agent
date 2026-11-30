@@ -148,11 +148,11 @@
       }
       const input = $("messageInput");
       if (input) {
-        // Typing stays enabled during a run: Enter queues for the next turn.
+        // Typing stays enabled during a run: Enter steers Forge / Codex runs, otherwise queues.
         input.readOnly = false;
         input.classList.remove("is-disabled");
         input.placeholder = viewingRunning
-          ? "执行中 — 回车排队，本轮完成后自动发送"
+          ? "执行中 — 回车插话（Forge / Codex / Claude Code）或排队到本轮之后"
           : "尽管问…";
       }
       $("composer")?.classList.toggle("composer-running", composerStop);

@@ -15,6 +15,11 @@ export interface AutomationRecord {
   cwd: string;
   trigger:
     | { type: "cron"; cron: string; timezone: string }
+    /**
+     * Session wake-up: first fires at `at` (ISO-8601), then every `everyMinutes`
+     * until `fired` reaches `maxFires`, after which it disables itself.
+     */
+    | { type: "wakeup"; at: string; everyMinutes?: number; maxFires: number; fired: number }
     | { type: "manual" };
   prompt: string;
   model?: string;

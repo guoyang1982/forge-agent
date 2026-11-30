@@ -1,4 +1,5 @@
-export { runReActLoop, buildInitialMessages } from "./loop.js";
+export { runReActLoop, buildInitialMessages, formatSteerMessage } from "./loop.js";
+export { compactSources, receiptSource } from "./context-receipt.js";
 export { RunCancelledError, AgentMaxStepsError } from "./errors.js";
 export { buildSystemPrompt, type FileWriteToolsMode } from "./prompts.js";
 export { buildMaxStepsContinueHint } from "./hints.js";

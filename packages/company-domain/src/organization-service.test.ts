@@ -89,7 +89,7 @@ describe("OrganizationService", () => {
       .toEqual(expect.arrayContaining(["产品部", "工程部", "质量部", "运营部"]));
   });
 
-  it("moves existing operating seats into their canonical departments", () => {
+  it("leaves existing seats in place and creates only missing operating titles", () => {
     const { companies, org } = openServices();
     const company = companies.create({ name: "曜石" });
     const engineering = org.createDepartment({
@@ -106,28 +106,37 @@ describe("OrganizationService", () => {
       }).id,
       title: "产品助理",
     });
-    org.createPosition({
-      companyId: company.id,
-      departmentId: engineering.id,
-      templateId: org.createPositionTemplate({
-        companyId: company.id,
-        name: "质量负责人",
-        charter: "审查",
-      }).id,
-      title: "质量负责人",
-    });
 
     const seats = org.ensureOperatingSeats(company.id);
     const product = seats.find((position) => position.title === "产品助理");
     const quality = seats.find((position) => position.title === "质量负责人");
-    const productDept = org.tree(company.id).departments.find((department) =>
-      department.name === "产品部");
     const qualityDept = org.tree(company.id).departments.find((department) =>
       department.name === "质量部");
 
     expect(product?.id).toBe(misplaced.id);
-    expect(product?.departmentId).toBe(productDept?.id);
+    expect(product?.departmentId).toBe(engineering.id);
     expect(quality?.departmentId).toBe(qualityDept?.id);
+  });
+
+  it("creates a department and moves an employee seat into it", () => {
+    const { companies, org } = openServices();
+    const company = companies.create({ name: "曜石" });
+    const [engineerSeat] = org.ensureOperatingSeats(company.id).filter((p) => p.title === "执行工程师");
+    const hired = org.hire({
+      companyId: company.id,
+      displayName: "苏衡",
+      positionId: engineerSeat.id,
+      autonomyLevel: 2,
+    });
+    const growth = org.createDepartment({ companyId: company.id, name: "增长部" });
+    const moved = org.moveEmployeeDepartment({
+      companyId: company.id,
+      employeeId: hired.id,
+      departmentId: growth.id,
+    });
+    expect(moved.departmentId).toBe(growth.id);
+    expect(org.tree(company.id).positions.find((p) => p.id === engineerSeat.id)?.departmentId)
+      .toBe(growth.id);
   });
 
   it("binds a talent snapshot and allows multiple writable workspaces", () => {
@@ -234,6 +243,62 @@ describe("OrganizationService", () => {
         autonomyLevel: 2,
       }),
     ).toThrow(/position already occupied/);
+  });
+
+  it("opens a vacant parallel seat, ends employment to free it, and sets autonomy", () => {
+    const { companies, org } = openServices();
+    const company = companies.create({ name: "曜石" });
+    const seats = org.ensureOperatingSeats(company.id);
+    const engineer = seats.find((position) => position.title === "执行工程师")!;
+    const first = org.hire({
+      companyId: company.id,
+      displayName: "苏衡",
+      positionId: engineer.id,
+      autonomyLevel: 2,
+    });
+
+    const extra = org.openSeat({
+      companyId: company.id,
+      departmentId: engineer.departmentId,
+      title: "执行工程师",
+    });
+    expect(extra.id).not.toBe(engineer.id);
+    expect(extra.title).toBe("执行工程师");
+    expect(
+      org.tree(company.id).positions.filter((position) => position.title === "执行工程师"),
+    ).toHaveLength(2);
+
+    expect(org.setAutonomyLevel({
+      companyId: company.id,
+      employeeId: first.id,
+      autonomyLevel: 1,
+    }).autonomyLevel).toBe(1);
+    expect(org.tree(company.id).employees.find((employee) => employee.id === first.id)?.autonomyLevel)
+      .toBe(1);
+
+    org.endEmployment({ companyId: company.id, employeeId: first.id });
+    expect(org.tree(company.id).employees.find((employee) => employee.id === first.id)?.status)
+      .toBe("ended");
+    const rehire = org.hire({
+      companyId: company.id,
+      displayName: "沈衡",
+      positionId: engineer.id,
+      autonomyLevel: 0,
+    });
+    expect(rehire.employment.positionId).toBe(engineer.id);
+  });
+
+  it("rejects opening a seat outside the operating catalog", () => {
+    const { companies, org } = openServices();
+    const company = companies.create({ name: "曜石" });
+    const [department] = org.ensureOperatingSeats(company.id);
+    expect(() =>
+      org.openSeat({
+        companyId: company.id,
+        departmentId: department.departmentId,
+        title: "编外顾问",
+      }),
+    ).toThrow(/unknown operating seat title/);
   });
 });
 

@@ -433,6 +433,101 @@ describe("company module", () => {
       .toBe("ibrain");
   });
 
+  it("creates a department and moves an employee into it", async () => {
+    const { router, company } = companyRouterFixture();
+    const created = company.companies.create({ name: "曜石" });
+    await router.handleUntyped(
+      "company.employees.onboardOptions",
+      { companyId: created.id },
+      rpcContext(),
+    );
+    const growth = await router.handleUntyped(
+      "company.organization.createDepartment",
+      { companyId: created.id, name: "增长部" },
+      rpcContext(),
+    ) as { id: string; name: string };
+    expect(growth.name).toBe("增长部");
+    const seat = company.org.tree(created.id).positions.find((position) => position.title === "执行工程师")!;
+    const hired = company.org.hire({
+      companyId: created.id,
+      displayName: "苏衡",
+      positionId: seat.id,
+      autonomyLevel: 2,
+    });
+    await router.handleUntyped(
+      "company.employees.moveDepartment",
+      { companyId: created.id, employeeId: hired.id, departmentId: growth.id },
+      rpcContext(),
+    );
+    expect(company.org.tree(created.id).positions.find((position) => position.id === seat.id)?.departmentId)
+      .toBe(growth.id);
+  });
+
+  it("opens a seat, sets desktop autonomy, and offboards to free the seat", async () => {
+    const { router, company } = companyRouterFixture();
+    const created = company.companies.create({ name: "曜石" });
+    const options = await router.handleUntyped(
+      "company.employees.onboardOptions",
+      { companyId: created.id },
+      rpcContext(),
+    ) as {
+      departments: Array<{ id: string; name: string }>;
+      seatCatalog: Array<{ title: string }>;
+      positions: Array<{ id: string; title: string; occupied: boolean }>;
+    };
+    const eng = options.departments.find((department) => department.name === "工程部")!;
+    const opened = await router.handleUntyped(
+      "company.organization.openSeat",
+      { companyId: created.id, departmentId: eng.id, title: "执行工程师" },
+      rpcContext(),
+    ) as { id: string; title: string };
+    expect(opened.title).toBe("执行工程师");
+
+    const hired = await router.handleUntyped(
+      "company.employees.onboard",
+      {
+        companyId: created.id,
+        displayName: "苏衡",
+        positionId: opened.id,
+        talentTemplateId: "talent.product-director",
+        autonomyLevel: 1,
+      },
+      rpcContext(),
+    ) as { id: string };
+    expect(company.org.tree(created.id).employees.find((employee) => employee.id === hired.id)?.autonomyLevel)
+      .toBe(1);
+
+    await router.handleUntyped(
+      "company.employees.setAutonomy",
+      { companyId: created.id, employeeId: hired.id, autonomyLevel: 0 },
+      rpcContext(),
+    );
+    expect(company.org.tree(created.id).employees.find((employee) => employee.id === hired.id)?.autonomyLevel)
+      .toBe(0);
+
+    await expect(
+      router.handleUntyped(
+        "company.employees.setAutonomy",
+        { companyId: created.id, employeeId: hired.id, autonomyLevel: 3 },
+        rpcContext(),
+      ),
+    ).rejects.toMatchObject({ fault: { code: "INVALID_REQUEST" } });
+
+    await router.handleUntyped(
+      "company.employees.offboard",
+      { companyId: created.id, employeeId: hired.id },
+      rpcContext(),
+    );
+    expect(company.org.tree(created.id).employees.find((employee) => employee.id === hired.id)?.status)
+      .toBe("ended");
+    const after = await router.handleUntyped(
+      "company.employees.onboardOptions",
+      { companyId: created.id },
+      rpcContext(),
+    ) as { positions: Array<{ id: string; occupied: boolean }> };
+    expect(after.positions.find((position) => position.id === opened.id)?.occupied).toBe(false);
+  });
+
   it("does not keep a hired employee when workspace grants are invalid", async () => {
     const { router, company } = companyRouterFixture();
     const created = company.companies.create({ name: "曜石" });
@@ -1812,6 +1907,13 @@ describe("company module", () => {
          WHERE company_id = ? AND project_id = ?`,
       ).get(created.id, project.id),
     ).toEqual({ groupId: bound.groupId });
+    const board = await router.handleUntyped(
+      DAEMON_COMPANY_METHODS.BOARD_GET,
+      { companyId: created.id },
+      rpcContext(),
+    ) as { projects: Array<{ id: string; workspaces: Array<{ id: string; rootPath: string }> }> };
+    expect(board.projects.find((entry) => entry.id === project.id)?.workspaces)
+      .toEqual([{ id: "warmGo-shared", rootPath: workspaceRoot }]);
     expect(
       store.db.prepare(
         `SELECT workspace_id AS workspaceId, mode, is_default AS isDefault

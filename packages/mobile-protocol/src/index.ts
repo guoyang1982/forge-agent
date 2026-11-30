@@ -129,6 +129,8 @@ export const mobileRpcMethodSchema = z.enum([
   "workspace.file.read",
   "workspace.diff.list",
   "workspace.diff.get",
+  "inbox.list",
+  "inbox.markRead",
 ]);
 
 export const mobileRpcErrorCodeSchema = z.enum([

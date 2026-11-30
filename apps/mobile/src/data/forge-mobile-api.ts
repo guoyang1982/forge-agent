@@ -87,8 +87,42 @@ export type PendingPermission = {
   options: Array<{ optionId: string; name: string; allow: boolean }>;
 };
 
+export type InboxItem = {
+  id: string;
+  sessionId: string;
+  kind: string;
+  title: string;
+  detail?: string;
+  count: number;
+  updatedAt: string;
+  cwd: string;
+};
+
+function parseInbox(payload: unknown): InboxItem[] {
+  const items = (payload as { items?: unknown })?.items;
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((raw) => {
+    const item = raw as Record<string, unknown>;
+    if (typeof item?.id !== "string" || typeof item.sessionId !== "string" || typeof item.cwd !== "string") return [];
+    return [{
+      id: item.id,
+      sessionId: item.sessionId,
+      kind: typeof item.kind === "string" ? item.kind : "",
+      title: typeof item.title === "string" ? item.title.slice(0, 200) : "",
+      ...(typeof item.detail === "string" ? { detail: item.detail.slice(0, 300) } : {}),
+      count: typeof item.count === "number" ? item.count : 1,
+      updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : "",
+      cwd: item.cwd,
+    }];
+  });
+}
+
 export function createForgeMobileApi(client: MobileRelayClient) {
   return {
+    inbox: async (): Promise<InboxItem[]> => parseInbox(await client.call("inbox.list", {})),
+    markInboxRead: async (ids: string[]): Promise<void> => {
+      if (ids.length) await client.call("inbox.markRead", { ids: ids.slice(0, 100) });
+    },
     status: async () => parseStatus(await client.call("status.get", {})),
     runtimes: async (cwd?: string): Promise<Runtime[]> =>
       parseRuntimes(await client.call("runtime.list", cwd?.trim() ? { cwd: cwd.trim() } : {})),

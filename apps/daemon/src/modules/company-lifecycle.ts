@@ -4,6 +4,7 @@ import {
   FlowService,
   HUMAN_STEP_ROLES,
   LifecycleStore,
+  getProjectWorkspaceGroupId,
   type CompanyFlow,
   type FlowMoveResult,
   type FlowStep,
@@ -747,6 +748,12 @@ function enteredCurrentStepByReject(service: FlowService, item: ItemRow): { byRe
   return { byReject: entered?.cause === "reject", reason: entered?.reason ?? null, from: entered?.fromStepId ?? null };
 }
 
+function projectWorkspaces(context: ForgeDaemonContext, projectId: string): Array<{ id: string; rootPath: string }> {
+  const groupId = getProjectWorkspaceGroupId(context.store.db, projectId);
+  if (!groupId || !context.workspaceGroups) return [];
+  return context.workspaceGroups.listBindings(groupId).map((binding) => ({ id: binding.workspaceId, rootPath: binding.rootPath }));
+}
+
 export function lifecycleBoard(deps: LifecycleDeps, companyId: string): Record<string, unknown> {
   const { context } = deps;
   const flow = ensureLifecycleFlow(deps, companyId);
@@ -793,7 +800,13 @@ export function lifecycleBoard(deps: LifecycleDeps, companyId: string): Record<s
   return {
     flowId: flow.id,
     flows: [...usedFlows.values()],
-    projects: projects.map((project) => ({ id: project.id, title: project.title, flowId: project.flowId, completed: project.state === "completed" })),
+    projects: projects.map((project) => ({
+      id: project.id,
+      title: project.title,
+      flowId: project.flowId,
+      completed: project.state === "completed",
+      workspaces: projectWorkspaces(context, project.id),
+    })),
     items,
   };
 }

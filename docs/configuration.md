@@ -68,6 +68,8 @@ forge config set model.apiKey <YOUR_API_KEY>
 | `FORGE_MAX_STEPS` | 单次 Agent 最大步骤数 |
 | `FORGE_TOOL_RESULT_MAX_CHARS` | 单个工具结果最大字符数 |
 | `FORGE_MAX_CONTEXT_TOKENS` | 会话回放的上下文预算 |
+| `FORGE_CODEX_PATH` / `FORGE_CURSOR_PATH` | 指定 Codex / Cursor Agent CLI 路径,查找规则同上 |
+| `FORGE_CLAUDE_PATH` | 指定 Claude Code CLI 路径;未设置时依次查找 PATH、`~/.local/bin`、`~/.claude/local`、`/opt/homebrew/bin`、`/usr/local/bin` 等常见安装目录 |
 
 自定义 OpenAI 兼容服务：
 
@@ -107,6 +109,14 @@ forge
 ```
 
 使用 `profiles` 时，当前模型由 `activeProfile` 派生，不需要再复制一份顶层 `model`。
+
+## 团队派活
+
+多人才分波次执行时,团队负责人默认会在每个波次结束后阅读结果,决定继续、改写后续任务或提前收尾(每个波次之间多一次模型调用)。关闭:
+
+```json
+{ "dispatch": { "waveCheckpoint": false } }
+```
 
 ## 权限
 

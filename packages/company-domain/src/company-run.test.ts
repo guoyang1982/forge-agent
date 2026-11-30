@@ -5,6 +5,22 @@ import {
 } from "./company-run.js";
 
 describe("company run helpers", () => {
+  it("scopes a flow run to its step and carries the rework reason", () => {
+    const message = buildCompanyRunMessage({
+      title: "积分",
+      assigneeName: "苏衡",
+      intent: "i",
+      spec: "s",
+      plan: "p",
+      flowStep: { name: "开发", instructions: "实现并自测", returnedFrom: { stepName: "审查", reason: "缺测试" } },
+    });
+    expect(message).toContain("## Current flow step: 开发");
+    expect(message).toContain("实现并自测");
+    expect(message).toContain("Returned from 审查: 缺测试");
+    expect(message).toContain("Carry out the current flow step");
+    expect(message).not.toContain("Execute the accepted plan");
+  });
+
   it("puts title spec and plan into the agent message", () => {
     const message = buildCompanyRunMessage({
       title: "Ship module",

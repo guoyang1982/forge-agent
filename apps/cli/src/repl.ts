@@ -40,6 +40,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   let sessionId: string | null = null;
   let pendingHookSource: SessionHookSource | undefined;
   let busy = false;
+  /** Session of the in-flight run (known once session_start arrives for a new session). */
+  let runSessionId: string | undefined;
   let lastChangedPaths: string[] = [];
   let activeClient: Awaited<ReturnType<typeof connectDaemon>> | null = null;
   let activeRunId: string | null = null;
@@ -90,6 +92,11 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     const input = line.trim();
     if (!input) {
       rl.prompt();
+      return;
+    }
+
+    if (input.startsWith("/") && busy) {
+      process.stderr.write("\x1b[33m执行中无法使用斜杠命令，请等待本轮完成\x1b[0m\n");
       return;
     }
 
@@ -206,15 +213,26 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     }
 
     if (busy) {
-      console.log("\x1b[33m请等待当前任务完成…\x1b[0m");
-      rl.prompt();
+      // Input stays live during a run: a line typed now steers the run when the runtime supports it.
+      const steerSessionId = runSessionId ?? sessionId;
+      const steered = steerSessionId
+        ? ((await connectAndRequest(cfg.daemon.socketPath, DAEMON_METHODS.STEER_RUN, {
+            sessionId: steerSessionId,
+            message: input,
+          }).catch(() => null)) as { accepted?: boolean } | null)
+        : null;
+      process.stderr.write(
+        steered?.accepted
+          ? "\x1b[36m↪ 已插话，将在下一步送达\x1b[0m\n"
+          : "\x1b[33m当前运行不支持插话，请等待本轮完成后再发送\x1b[0m\n",
+      );
       return;
     }
 
     busy = true;
-    rl.pause();
+    runSessionId = sessionId ?? undefined;
     process.stderr.write(
-      "\x1b[2m  执行中…（▼ Thinking = 模型思考，结束后可折叠；◇/◐ = 进度）\x1b[0m\n",
+      "\x1b[2m  执行中…（可直接输入插话；▼ Thinking = 模型思考；◇/◐ = 进度）\x1b[0m\n",
     );
 
     const pending: Array<{ path: string; unifiedDiff: string }> = [];
@@ -248,7 +266,17 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
           (ev) => {
             if (ev.type === "text_delta") streamedText = true;
             const sid = printer(ev);
-            if (typeof sid === "string") newSession = sid;
+            if (typeof sid === "string") {
+              newSession = sid;
+              runSessionId = sid;
+            }
+            if (ev.type === "steer_applied") {
+              process.stderr.write(`\x1b[36m↪ 插话已送达：${ev.message}\x1b[0m\n`);
+            } else if (ev.type === "steer_returned") {
+              process.stderr.write(
+                `\x1b[33m以下插话未赶上本轮，请重新发送：${ev.messages.join(" / ")}\x1b[0m\n`,
+              );
+            }
           },
           { socketPath: cfg.daemon.socketPath, rl },
         ),
@@ -298,7 +326,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     activeClient = null;
     activeRunId = null;
     cancelRequested = false;
-    rl.resume();
+    runSessionId = undefined;
     rl.prompt();
   });
 

@@ -43,7 +43,7 @@ export type Employment = {
   companyId: string;
   employeeId: string;
   positionId: string;
-  status: "active";
+  status: "active" | "inactive" | "ended";
   autonomyLevel: 0 | 1 | 2 | 3 | 4;
   version: number;
 };
@@ -270,18 +270,135 @@ export class OrganizationService {
           ?? OPERATING_DEPARTMENTS[0];
         const department = this.ensureDepartment(companyId, departments, spec.name, spec.match);
         const existing = this.findPositionByTitle(companyId, seat.title);
+        // Leave seats where operators put them; only fill missing titles.
         if (existing) {
-          positions.push(
-            existing.departmentId === department.id
-              ? existing
-              : this.movePosition(existing, department.id),
-          );
+          positions.push(existing);
           continue;
         }
         positions.push(this.createSeat(companyId, department.id, seat));
       }
       return positions;
     })();
+  }
+
+  /** Move the employee's current seat into another department (job title stays). */
+  moveEmployeeDepartment(input: {
+    companyId: string;
+    employeeId: string;
+    departmentId: string;
+  }): Position {
+    const department = this.db
+      .prepare(
+        `SELECT id FROM company_departments WHERE company_id = ? AND id = ?`,
+      )
+      .get(input.companyId, input.departmentId) as { id: string } | undefined;
+    if (!department) {
+      throw new Error("department not found");
+    }
+    const employment = this.db
+      .prepare(
+        `SELECT position_id AS positionId
+        FROM company_employments
+        WHERE company_id = ? AND employee_id = ? AND status = 'active'`,
+      )
+      .get(input.companyId, input.employeeId) as { positionId: string } | undefined;
+    if (!employment) {
+      throw new Error("active employment not found");
+    }
+    const position = this.db
+      .prepare(
+        `SELECT id, company_id AS companyId, department_id AS departmentId,
+          template_id AS templateId, title, version
+        FROM company_positions
+        WHERE company_id = ? AND id = ?`,
+      )
+      .get(input.companyId, employment.positionId) as Position | undefined;
+    if (!position) {
+      throw new Error("position not found");
+    }
+    if (position.departmentId === input.departmentId) return position;
+    return this.movePosition(position, input.departmentId);
+  }
+
+  /**
+   * Open another vacant seat. Titles come from the operating catalog so hire
+   * can still map a default talent pack; the same title may appear more than
+   * once when the company needs parallel capacity.
+   */
+  openSeat(input: {
+    companyId: string;
+    departmentId: string;
+    title: string;
+  }): Position {
+    const title = input.title.trim();
+    const seat = OPERATING_SEATS.find((entry) => entry.title === title);
+    if (!seat) {
+      throw new Error(`unknown operating seat title: ${title}`);
+    }
+    const department = this.db
+      .prepare(
+        `SELECT id FROM company_departments WHERE company_id = ? AND id = ?`,
+      )
+      .get(input.companyId, input.departmentId) as { id: string } | undefined;
+    if (!department) {
+      throw new Error("department not found");
+    }
+    return this.createSeat(input.companyId, input.departmentId, seat);
+  }
+
+  endEmployment(input: {
+    companyId: string;
+    employeeId: string;
+  }): Employment {
+    const row = this.db
+      .prepare(
+        `SELECT id, company_id AS companyId, employee_id AS employeeId,
+          position_id AS positionId, status, autonomy_level AS autonomyLevel, version
+        FROM company_employments
+        WHERE company_id = ? AND employee_id = ? AND status = 'active'`,
+      )
+      .get(input.companyId, input.employeeId) as Employment | undefined;
+    if (!row) {
+      throw new Error("active employment not found");
+    }
+    const now = this.clock.now();
+    const version = row.version + 1;
+    this.db
+      .prepare(
+        `UPDATE company_employments
+        SET status = 'ended', version = ?, updated_at = ?
+        WHERE id = ?`,
+      )
+      .run(version, now, row.id);
+    return { ...row, status: "ended", version };
+  }
+
+  setAutonomyLevel(input: {
+    companyId: string;
+    employeeId: string;
+    autonomyLevel: 0 | 1 | 2 | 3 | 4;
+  }): Employment {
+    const row = this.db
+      .prepare(
+        `SELECT id, company_id AS companyId, employee_id AS employeeId,
+          position_id AS positionId, status, autonomy_level AS autonomyLevel, version
+        FROM company_employments
+        WHERE company_id = ? AND employee_id = ? AND status = 'active'`,
+      )
+      .get(input.companyId, input.employeeId) as Employment | undefined;
+    if (!row) {
+      throw new Error("active employment not found");
+    }
+    const now = this.clock.now();
+    const version = row.version + 1;
+    this.db
+      .prepare(
+        `UPDATE company_employments
+        SET autonomy_level = ?, version = ?, updated_at = ?
+        WHERE id = ?`,
+      )
+      .run(input.autonomyLevel, version, now, row.id);
+    return { ...row, autonomyLevel: input.autonomyLevel, version };
   }
 
   hire(input: {
