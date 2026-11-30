@@ -40,4 +40,14 @@ export class CompanyService {
     }
     return company;
   }
+
+  /** Local companies on this daemon, most recently updated first. */
+  list(): Company[] {
+    return this.db
+      .prepare(
+        `SELECT id, name, version FROM company_companies
+         ORDER BY updated_at DESC, rowid DESC`,
+      )
+      .all() as Company[];
+  }
 }

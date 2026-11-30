@@ -109,6 +109,7 @@ export interface DeliveryTrace {
 
 export const DAEMON_COMPANY_METHODS = {
   GET: "company.get",
+  LIST: "company.list",
   WORKFLOW_CAPABILITIES: "company.workflows.capabilities",
   WORKFLOWS_START: "company.workflows.start",
   WORKFLOWS_RESEARCH_STATUS: "company.workflows.researchStatus",
@@ -145,6 +146,24 @@ export const DAEMON_COMPANY_METHODS = {
   DELIVERY_GATES_SNAPSHOT: "company.delivery.gates.snapshot",
   DELIVERY_GATES_DECIDE: "company.delivery.gates.decide",
   DELIVERY_GATES_LATEST: "company.delivery.gates.latest",
+  FLOWS_LIST: "company.flows.list",
+  FLOWS_CREATE: "company.flows.create",
+  FLOWS_UPDATE: "company.flows.update",
+  PROJECTS_SET_FLOW: "company.projects.setFlow",
+  WORK_ITEMS_FLOW_START: "company.workItems.flowStart",
+  WORK_ITEMS_FLOW_MOVE: "company.workItems.flowMove",
+  WORK_ITEMS_FLOW_ADVANCE: "company.workItems.flowAdvance",
+  WORK_ITEMS_FLOW_HISTORY: "company.workItems.flowHistory",
+  COMMENTS_LIST: "company.comments.list",
+  COMMENTS_ADD: "company.comments.add",
+  EMPLOYEES_ACCESS_GET: "company.employees.accessGet",
+  EMPLOYEES_ACCESS_SET: "company.employees.accessSet",
+  BOARD_GET: "company.board.get",
+  WORK_ITEMS_LIFECYCLE: "company.workItems.lifecycle",
+  WORK_ITEMS_ACT: "company.workItems.act",
+  WORK_ITEMS_REGISTER: "company.workItems.register",
+  MATERIALS_ADD: "company.materials.add",
+  MATERIALS_REMOVE: "company.materials.remove",
 } as const;
 
 /** Template availability is separate from production orchestration support. */

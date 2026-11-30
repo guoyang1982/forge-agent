@@ -29,6 +29,12 @@ describe("CompanyService", () => {
     expect(created.name).toBe("曜石智能");
     expect(service.get(created.id).id).toBe(created.id);
   });
+
+  it("lists companies with the most recently updated first", () => {
+    const older = service.create({ name: "较早的公司" });
+    const newer = service.create({ name: "曜石智能科技" });
+    expect(service.list().map((company) => company.id)).toEqual([newer.id, older.id]);
+  });
 });
 
 function openService(): CompanyService {

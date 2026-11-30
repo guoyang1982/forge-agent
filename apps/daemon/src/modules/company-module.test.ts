@@ -1998,6 +1998,63 @@ function hireEmployee(
   });
 }
 
+function seedFlowCompany(
+  company: ReturnType<typeof companyRouterFixture>["company"],
+  store: ForgeStore,
+  workspaceRoot = "/tmp/forge-flow",
+) {
+  const created = company.companies.create({ name: "曜石" });
+  store.db
+    .prepare(
+      `INSERT INTO core_workspaces (id, root_path, canonical_root_path, label, created_at, updated_at)
+       VALUES ('ws-flow', ?, ?, 'flow', '2026-09-09T09:00:00.000Z', '2026-09-09T09:00:00.000Z')`,
+    )
+    .run(workspaceRoot, workspaceRoot);
+  const seat = (departmentId: string, title: string) => {
+    const template = company.org.createPositionTemplate({ companyId: created.id, name: title, charter: title });
+    return company.org.createPosition({ companyId: created.id, departmentId, templateId: template.id, title });
+  };
+  const withWorkspace = (employeeId: string) =>
+    company.org.bindCapability({
+      companyId: created.id,
+      employeeId,
+      talentTemplateId: "talent.engineer",
+      talentRole: "工程师",
+      skills: [],
+      tools: [],
+      workspaces: [{ workspaceId: "ws-flow", mode: "write", isDefault: true }],
+    });
+  const eng = company.org.createDepartment({ companyId: created.id, name: "工程部" });
+  const qa = company.org.createDepartment({ companyId: created.id, name: "质量部" });
+  const owner = company.org.hire({ companyId: created.id, displayName: "CEO", positionId: seat(qa.id, "负责人").id, autonomyLevel: 2 });
+  const lead = company.org.hire({ companyId: created.id, displayName: "老周", positionId: seat(eng.id, "工程负责人").id, autonomyLevel: 2 });
+  const backend = company.org.hire({
+    companyId: created.id,
+    displayName: "后端小王",
+    positionId: seat(eng.id, "后端工程师").id,
+    managerEmployeeId: lead.id,
+    autonomyLevel: 2,
+  });
+  const reviewer = company.org.hire({ companyId: created.id, displayName: "审查员", positionId: seat(qa.id, "审查").id, autonomyLevel: 2 });
+  for (const employee of [lead, backend, reviewer]) withWorkspace(employee.id);
+  const goal = company.work.createGoal({ companyId: created.id, title: "会员", ownerId: owner.id });
+  const project = company.work.createProject({ companyId: created.id, goalId: goal.id, title: "积分" });
+  const workItem = company.work.createWorkItem({
+    companyId: created.id,
+    projectId: project.id,
+    type: "implementation",
+    title: "会员积分",
+    problem: "加积分累计",
+    expectedOutcome: "下单累计积分",
+    ownerId: owner.id,
+  });
+  for (const kind of ["spec", "plan"] as const) {
+    const draft = company.gates.upsertDraft({ workItemId: workItem.id, kind, content: `${kind} ok`, actorId: owner.id });
+    company.gates.acceptArtifact({ artifactId: draft.id, actorId: owner.id });
+  }
+  return { created, eng, owner, lead, backend, reviewer, project, workItem };
+}
+
 function seedRunnableWorkItem(
   company: ReturnType<typeof companyRouterFixture>["company"],
   store: ForgeStore,
@@ -2112,6 +2169,8 @@ function companyRouterFixture(options: {
     executor: {
       resumeWait: (waitId: string, payload: unknown) =>
         executionStore.resumeWait(waitId, payload, executionClock.now()),
+      cancelRun: (runId: string, reason: string) =>
+        executionStore.cancelRun(runId, reason, executionClock.now()),
     },
   } satisfies Pick<
     ForgeDaemonContext,
@@ -2128,7 +2187,12 @@ function companyRouterFixture(options: {
     | "workspaceGroups"
     | "workspaceLeases"
     | "wakeExecutor"
-  > & { executor: { resumeWait(waitId: string, payload: unknown): void } };
+  > & {
+    executor: {
+      resumeWait(waitId: string, payload: unknown): void;
+      cancelRun(runId: string, reason: string): void;
+    };
+  };
   const router = new TypedRouter();
   createCompanyModule({
     generateDraft: options.generateDraft ?? (async () => {
@@ -2155,3 +2219,429 @@ function rpcContext() {
     emitAgentEvent: () => {},
   };
 }
+
+describe("company flows", () => {
+  function runMessage(executionStore: ExecutionStore, runId: string): string {
+    const input = executionStore.getRun(runId)?.spec.steps[0]?.input as { message?: string } | undefined;
+    return String(input?.message ?? "");
+  }
+
+  async function succeed(
+    store: ForgeStore,
+    company: ReturnType<typeof companyRouterFixture>["company"],
+    runId: string,
+  ) {
+    store.db.prepare("UPDATE core_runs SET state = 'succeeded' WHERE id = ?").run(runId);
+    company.gates.onRunTerminal({ runId, outcome: "succeeded" });
+  }
+
+  it("routes, runs, reviews, sends back and completes through the configured steps", async () => {
+    const prompts: string[] = [];
+    // The routing model names someone outside the roster, so routing falls back to the lead.
+    const { router, company, store, executionStore } = companyRouterFixture({
+      generateDraft: async (prompt) => {
+        prompts.push(prompt);
+        return '{"employeeId":"emp_not_in_department","reason":"?"}';
+      },
+    });
+    const f = seedFlowCompany(company, store);
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+
+    const flow = (await call(DAEMON_COMPANY_METHODS.FLOWS_CREATE, {
+      name: "研发交付",
+      steps: [
+        { id: "dev", name: "开发", handoff: { kind: "department", departmentId: f.eng.id }, instructions: "实现并自测", onPass: "review" },
+        { id: "review", name: "审查", handoff: { kind: "employee", employeeId: f.reviewer.id }, onPass: "done", onReject: "dev" },
+        { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      ],
+    })) as { id: string };
+    await call(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, { projectId: f.project.id, flowId: flow.id });
+
+    const started = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+    })) as { step: { id: string }; seq: number; routing?: { employeeId: string; fallback: boolean }; run?: { runId: string } };
+    expect(started.step.id).toBe("dev");
+    expect(started.routing).toMatchObject({ employeeId: f.lead.id, fallback: true });
+    expect(started.run?.runId).toBeTruthy();
+    expect(prompts[0]).toContain("后端小王");
+    expect(runMessage(executionStore, started.run!.runId)).toContain("Current flow step: 开发");
+
+    await succeed(store, company, started.run!.runId);
+    const toReview = (await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      decision: "approved",
+    })) as { flow: { step: { id: string }; assigneeId: string; run?: { runId: string }; seq: number } };
+    expect(toReview.flow).toMatchObject({ step: { id: "review" }, assigneeId: f.reviewer.id });
+    const reviewRun = toReview.flow.run!.runId;
+
+    // A stale decision from the dev step is refused.
+    await expect(
+      call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_ADVANCE, {
+        workItemId: f.workItem.id,
+        actorId: f.owner.id,
+        outcome: "pass",
+        expectedSeq: started.seq,
+      }),
+    ).rejects.toMatchObject({ fault: { code: "VERSION_CONFLICT" } });
+
+    await succeed(store, company, reviewRun);
+    const back = (await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      decision: "rejected",
+      reason: "缺少单元测试",
+    })) as { flow: { step: { id: string }; run?: { runId: string } } };
+    expect(back.flow.step.id).toBe("dev");
+    expect(runMessage(executionStore, back.flow.run!.runId)).toContain("Returned from 审查: 缺少单元测试");
+
+    await succeed(store, company, back.flow.run!.runId);
+    const review2 = (await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      decision: "approved",
+    })) as { flow: { run?: { runId: string } } };
+    await succeed(store, company, review2.flow.run!.runId);
+    const done = (await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      decision: "approved",
+    })) as { flow: { step: { id: string }; state: string } };
+    expect(done.flow.step.id).toBe("done");
+
+    const item = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_GET, { workItemId: f.workItem.id })) as {
+      state: string;
+      flow: { stepId: string; stepName: string };
+    };
+    expect(item.state).toBe("completed");
+    expect(item.flow).toMatchObject({ stepId: "done", stepName: "完成" });
+
+    const history = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_HISTORY, { workItemId: f.workItem.id })) as {
+      events: Array<{ cause: string; toStepId: string }>;
+    };
+    expect(history.events.map((e) => `${e.cause}:${e.toStepId}`)).toEqual([
+      "start:dev",
+      "route:dev",
+      "pass:review",
+      "reject:dev",
+      "route:dev",
+      "pass:review",
+      "pass:done",
+    ]);
+
+    const board = (await call(DAEMON_COMPANY_METHODS.DASHBOARD_GET, {})) as {
+      employeeScorecards: Array<{ employeeId: string; runs: number; succeeded: number; approved: number; rejected: number; reworkRate: number | null; successRate: number | null }>;
+    };
+    const lead = board.employeeScorecards.find((c) => c.employeeId === f.lead.id)!;
+    const reviewer = board.employeeScorecards.find((c) => c.employeeId === f.reviewer.id)!;
+    // The reject at 审查 sent the lead's dev work back; the reviewer is not blamed.
+    expect(lead).toMatchObject({ runs: 2, succeeded: 2, successRate: 1, approved: 2, rejected: 1 });
+    expect(lead.reworkRate).toBeCloseTo(1 / 3);
+    expect(reviewer).toMatchObject({ runs: 2, approved: 1, rejected: 0, reworkRate: 0 });
+  });
+
+  it("hands a department step to the member the lead picks", async () => {
+    let backendId = "";
+    const { router, company, store, executionStore } = companyRouterFixture({
+      generateDraft: async () => `结论：{"employeeId":"${backendId}","reason":"后端改动"}`,
+    });
+    const f = seedFlowCompany(company, store);
+    backendId = f.backend.id;
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const flow = (await call(DAEMON_COMPANY_METHODS.FLOWS_CREATE, {
+      name: "研发交付",
+      steps: [
+        { id: "dev", name: "开发", handoff: { kind: "department", departmentId: f.eng.id } },
+        { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      ],
+    })) as { id: string };
+    await call(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, { projectId: f.project.id, flowId: flow.id });
+    const started = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+    })) as { assigneeId: string; routing: { employeeId: string; fallback: boolean }; run: { runId: string } };
+    expect(started.routing).toEqual({ employeeId: f.backend.id, reason: "后端改动", fallback: false });
+    expect(started.assigneeId).toBe(f.backend.id);
+    expect(runMessage(executionStore, started.run.runId)).toContain("后端小王");
+  });
+
+  it("cancels the previous step's run when the item is moved", async () => {
+    const { router, company, store, executionStore } = companyRouterFixture();
+    const f = seedFlowCompany(company, store);
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const flow = (await call(DAEMON_COMPANY_METHODS.FLOWS_CREATE, {
+      name: "研发交付",
+      steps: [
+        { id: "dev", name: "开发", handoff: { kind: "employee", employeeId: f.backend.id }, onPass: "review" },
+        { id: "review", name: "审查", handoff: { kind: "employee", employeeId: f.reviewer.id } },
+        { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      ],
+    })) as { id: string };
+    await call(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, { projectId: f.project.id, flowId: flow.id });
+    const started = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+    })) as { run: { runId: string } };
+    const moved = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_MOVE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      stepId: "review",
+    })) as { step: { id: string }; startError?: string; cancelledRunIds?: string[]; run?: { runId: string } };
+    expect(moved.step.id).toBe("review");
+    expect(moved.cancelledRunIds).toEqual([started.run.runId]);
+    expect(executionStore.getRun(started.run.runId)?.state).toBe("cancelled");
+    // The reviewer's run started even though the old run had been active.
+    expect(moved.startError).toBeUndefined();
+    expect(moved.run?.runId).toBeTruthy();
+    // The late cancellation of the dev run must not block the item.
+    company.gates.onRunTerminal({ runId: started.run.runId, outcome: "failed" });
+    const row = store.db.prepare("SELECT state, flow_step_id AS step FROM company_work_items WHERE id = ?").get(f.workItem.id);
+    expect(row).toEqual({ state: "in_progress", step: "review" });
+  });
+
+  it("splits a department step, runs subtasks in parallel and wakes the lead to integrate", async () => {
+    const ids: { lead?: string; backend?: string } = {};
+    const { router, company, store, executionStore } = companyRouterFixture({
+      generateDraft: async () =>
+        JSON.stringify({
+          assignments: [
+            { employeeId: ids.backend, task: "积分累计接口" },
+            { employeeId: ids.lead, task: "积分规则配置" },
+          ],
+          reason: "接口和规则可并行",
+        }),
+    });
+    const f = seedFlowCompany(company, store);
+    ids.lead = f.lead.id;
+    ids.backend = f.backend.id;
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const flow = (await call(DAEMON_COMPANY_METHODS.FLOWS_CREATE, {
+      name: "研发交付",
+      steps: [
+        { id: "dev", name: "开发", handoff: { kind: "department", departmentId: f.eng.id, split: true }, onPass: "review" },
+        { id: "review", name: "审查", handoff: { kind: "employee", employeeId: f.reviewer.id } },
+        { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      ],
+    })) as { id: string };
+    await call(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, { projectId: f.project.id, flowId: flow.id });
+
+    const started = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+    })) as {
+      state: string;
+      split: { children: Array<{ id: string; assigneeId: string }> };
+      subtaskRuns: Array<{ workItemId: string; runId?: string; startError?: string }>;
+    };
+    expect(started.state).toBe("in_progress");
+    expect(started.split.children.map((c) => c.assigneeId)).toEqual([f.backend.id, f.lead.id]);
+    expect(started.subtaskRuns.every((r) => r.runId && !r.startError)).toBe(true);
+
+    // Subtasks are ordinary items: each run is approved on its own.
+    for (const [index, child] of started.split.children.entries()) {
+      const runId = started.subtaskRuns[index]!.runId!;
+      store.db.prepare("UPDATE core_runs SET state = 'succeeded' WHERE id = ?").run(runId);
+      company.gates.onRunTerminal({ runId, outcome: "succeeded" });
+      const before = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_GET, { workItemId: f.workItem.id })) as { runIds: string[] };
+      expect(before.runIds).toEqual([]);
+      await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+        workItemId: child.id,
+        actorId: f.owner.id,
+        decision: "approved",
+      });
+      const childItem = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_GET, { workItemId: child.id })) as {
+        state: string;
+        flow?: unknown;
+        splitOf?: string;
+      };
+      expect(childItem).toMatchObject({ state: "completed", splitOf: f.workItem.id });
+      expect(childItem.flow).toBeUndefined();
+    }
+
+    // The last subtask finishing woke the parent: the lead integrates.
+    const parent = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_GET, { workItemId: f.workItem.id })) as {
+      state: string;
+      assigneeId: string;
+      runIds: string[];
+      flow: { split: { settled: boolean } };
+    };
+    expect(parent.assigneeId).toBe(f.lead.id);
+    expect(parent.runIds).toHaveLength(1);
+    expect(parent.flow.split.settled).toBe(true);
+    const integrate = runMessage(executionStore, parent.runIds[0]!);
+    expect(integrate).toContain("split into parallel subtasks");
+    expect(integrate).toContain("积分累计接口");
+
+    await succeed(store, company, parent.runIds[0]!);
+    const next = (await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+      decision: "approved",
+    })) as { flow: { step: { id: string }; assigneeId: string } };
+    expect(next.flow).toMatchObject({ step: { id: "review" }, assigneeId: f.reviewer.id });
+  });
+
+  it("asks the current assignee to answer a comment that names nobody", async () => {
+    const prompts: string[] = [];
+    const { router, company, store } = companyRouterFixture({
+      generateDraft: async (prompt) => {
+        prompts.push(prompt);
+        return "需求文档里没有流程图，只有编号列表。需要的话我可以在下一版补一张。";
+      },
+    });
+    const f = seedFlowCompany(company, store);
+    store.db.prepare(`UPDATE company_work_items SET assignee_id = ? WHERE id = ?`).run(f.backend.id, f.workItem.id);
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const posted = (await call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItem.id,
+      authorId: "ceo",
+      body: "有没有流程图画下",
+    })) as { replies: Array<{ authorId: string; kind: string; body: string }> };
+    expect(posted.replies).toEqual([expect.objectContaining({ authorId: f.backend.id, kind: "reply" })]);
+    expect(prompts[0]).toContain("有没有流程图画下");
+    expect(prompts[0]).toContain("后端工程师");
+    const note = (await call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItem.id,
+      authorId: "ceo",
+      body: "/note 先记着",
+    })) as { replies: unknown[] };
+    expect(note.replies).toEqual([]);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("lets an @mentioned employee answer and feeds the discussion into the next run", async () => {
+    const prompts: string[] = [];
+    const { router, company, store, executionStore } = companyRouterFixture({
+      generateDraft: async (prompt) => {
+        prompts.push(prompt);
+        return "建议按订单金额 1 元 1 分累计，退款时冲减。";
+      },
+    });
+    const f = seedFlowCompany(company, store);
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const posted = (await call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItem.id,
+      authorId: f.owner.id,
+      body: "@后端小王 积分怎么算？",
+    })) as { comment: { mentions: string[] }; replies: Array<{ authorId: string; body: string; kind: string }> };
+    expect(posted.comment.mentions).toEqual([f.backend.id]);
+    expect(posted.replies).toEqual([expect.objectContaining({ authorId: f.backend.id, kind: "reply" })]);
+    expect(prompts[0]).toContain("积分怎么算");
+    expect(prompts[0]).toContain("后端工程师");
+
+    const note = (await call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItem.id,
+      authorId: f.owner.id,
+      body: "/note @后端小王 只是记录",
+    })) as { replies: unknown[] };
+    expect(note.replies).toEqual([]);
+    expect(prompts).toHaveLength(1);
+
+    company.gates.dispatch({ workItemId: f.workItem.id, assigneeId: f.backend.id, actorId: f.owner.id });
+    const run = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REQUEST_RUN, { workItemId: f.workItem.id })) as { runId: string };
+    const message = runMessage(executionStore, run.runId);
+    expect(message).toContain("## Discussion on this work item");
+    expect(message).toContain("退款时冲减");
+    expect(message).toContain("（备注）: @后端小王 只是记录");
+  });
+
+  it("enforces employee access on dispatch, mentions and lead routing", async () => {
+    const prompts: string[] = [];
+    const { router, company, store } = companyRouterFixture({
+      generateDraft: async (prompt) => {
+        prompts.push(prompt);
+        return "好的";
+      },
+    });
+    const f = seedFlowCompany(company, store);
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    await call(DAEMON_COMPANY_METHODS.EMPLOYEES_ACCESS_SET, { employeeId: f.backend.id, mode: "managers" });
+    const access = (await call(DAEMON_COMPANY_METHODS.EMPLOYEES_ACCESS_GET, {})) as Array<{ employeeId: string; mode: string }>;
+    expect(access.find((row) => row.employeeId === f.backend.id)?.mode).toBe("managers");
+
+    // The reviewer is not the backend engineer's manager.
+    await expect(
+      call(DAEMON_COMPANY_METHODS.WORK_ITEMS_DISPATCH, { workItemId: f.workItem.id, assigneeId: f.backend.id, actorId: f.reviewer.id }),
+    ).rejects.toMatchObject({ fault: { code: "POLICY_DENIED" } });
+    await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_DISPATCH, { workItemId: f.workItem.id, assigneeId: f.backend.id, actorId: f.lead.id });
+
+    const asked = (await call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItem.id,
+      authorId: f.reviewer.id,
+      body: "@后端小王 看下",
+    })) as { replies: unknown[]; failures: Array<{ employeeId: string }> };
+    expect(asked.replies).toEqual([]);
+    expect(asked.failures).toEqual([expect.objectContaining({ employeeId: f.backend.id })]);
+    expect(prompts).toHaveLength(0);
+  });
+
+  it("runs subtasks that share a workspace one after another, never two writers", async () => {
+    const ids: { lead?: string; backend?: string } = {};
+    const { router, company, store, executionStore } = companyRouterFixture({
+      generateDraft: async () =>
+        JSON.stringify({
+          assignments: [
+            { employeeId: ids.backend, task: "接口" },
+            { employeeId: ids.lead, task: "规则" },
+          ],
+        }),
+    });
+    const workspaceRoot = realpathSync(mkdtempSync(join(tmpdir(), "forge-flow-ws-")));
+    fixtureRoots.push(workspaceRoot);
+    const f = seedFlowCompany(company, store, workspaceRoot);
+    ids.lead = f.lead.id;
+    ids.backend = f.backend.id;
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.handleUntyped(method, { companyId: f.created.id, ...params }, rpcContext());
+    const flow = (await call(DAEMON_COMPANY_METHODS.FLOWS_CREATE, {
+      name: "研发交付",
+      steps: [
+        { id: "dev", name: "开发", handoff: { kind: "department", departmentId: f.eng.id, split: true } },
+        { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      ],
+    })) as { id: string };
+    await call(DAEMON_COMPANY_METHODS.PROJECTS_SET_FLOW, { projectId: f.project.id, flowId: flow.id });
+    const runCount = () => (store.db.prepare("SELECT COUNT(*) AS n FROM core_runs").get() as { n: number }).n;
+
+    const started = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START, {
+      workItemId: f.workItem.id,
+      actorId: f.owner.id,
+    })) as { split: { children: Array<{ id: string }> }; subtaskRuns: Array<{ workItemId: string; runId?: string; waiting?: boolean }> };
+    const [first, second] = started.subtaskRuns;
+    expect(first?.runId).toBeTruthy();
+    expect(second).toMatchObject({ waiting: true });
+    // The waiting subtask did not queue a run behind the lease.
+    expect(runCount()).toBe(1);
+
+    store.db.prepare("UPDATE core_runs SET state = 'succeeded' WHERE id = ?").run(first!.runId);
+    company.gates.onRunTerminal({ runId: first!.runId!, outcome: "succeeded" });
+    await call(DAEMON_COMPANY_METHODS.APPROVALS_DECIDE, { workItemId: first!.workItemId, actorId: f.owner.id, decision: "approved" });
+
+    const next = (await call(DAEMON_COMPANY_METHODS.WORK_ITEMS_GET, { workItemId: second!.workItemId })) as { state: string; runIds: string[] };
+    expect(next.state).toBe("in_progress");
+    expect(next.runIds).toHaveLength(1);
+    expect(executionStore.getRun(next.runIds[0]!)).toBeTruthy();
+    expect(runCount()).toBe(2);
+  });
+
+  it("rejects work items from another company", async () => {
+    const { router, company, store } = companyRouterFixture();
+    const f = seedFlowCompany(company, store);
+    const other = company.companies.create({ name: "别家" });
+    await expect(
+      router.handleUntyped(
+        DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_START,
+        { companyId: other.id, workItemId: f.workItem.id, actorId: f.owner.id },
+        rpcContext(),
+      ),
+    ).rejects.toMatchObject({ fault: { code: "INVALID_REQUEST" } });
+  });
+});
