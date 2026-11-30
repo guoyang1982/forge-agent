@@ -7,7 +7,7 @@ import {
   Text,
   View,
 } from "react-native";
-import type { createForgeMobileApi } from "../data/forge-mobile-api";
+import type { createForgeMobileApi, InboxItem } from "../data/forge-mobile-api";
 import type { ProjectItem } from "./project-sanitize";
 import type { SessionItem } from "./session-sanitize";
 import type { MobileConnectionState } from "../transport/mobile-relay-client";
@@ -32,6 +32,13 @@ function formatClock(totalSeconds: number): string {
 
 type Api = ReturnType<typeof createForgeMobileApi>;
 
+const INBOX_KIND_LABELS: Record<string, string> = {
+  run_failed: "运行失败",
+  approval_waiting: "等待确认",
+  automation_failed: "自动化失败",
+  wakeup_ran: "唤醒完成",
+};
+
 export function WorkbenchScreen(props: {
   api: Api;
   hosts: MobileHostSummary[];
@@ -53,6 +60,7 @@ export function WorkbenchScreen(props: {
   const styles = useStyles();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [status, setStatus] = useState<{ activeRun: boolean; runtime: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -72,6 +80,8 @@ export function WorkbenchScreen(props: {
         [...nextSessions].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 12),
       );
       setStatus({ activeRun: nextStatus.activeRun, runtime: nextStatus.runtime });
+      // Older desktops do not serve the inbox; keep the rest of the screen.
+      setInbox(await props.api.inbox().catch(() => []));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "加载失败");
     } finally {
@@ -194,6 +204,44 @@ export function WorkbenchScreen(props: {
             onPress={props.onNewWorkspace}
           />
         </View>
+
+        {inbox.length ? (
+          <>
+            <SectionTitle label={`需要处理 · ${inbox.length}`} />
+            {inbox.map((item) => (
+              <Pressable
+                key={item.id}
+                style={styles.listCard}
+                onPress={() => {
+                  setInbox((current) => current.filter((entry) => entry.id !== item.id));
+                  void props.api.markInboxRead([item.id]).catch(() => undefined);
+                  const session = sessions.find((entry) => entry.id === item.sessionId);
+                  props.onOpenSession(
+                    session ?? {
+                      id: item.sessionId,
+                      cwd: item.cwd,
+                      updatedAt: item.updatedAt,
+                      messageCount: 0,
+                      lastPreview: item.title,
+                    },
+                  );
+                }}
+              >
+                <View style={styles.listMain}>
+                  <Text style={styles.listTitle} numberOfLines={1}>
+                    {INBOX_KIND_LABELS[item.kind] ?? item.kind}
+                    {item.count > 1 ? ` ×${item.count}` : ""} · {item.title}
+                  </Text>
+                  <Text style={styles.meta} numberOfLines={1}>
+                    {basename(item.cwd)}
+                    {item.detail ? ` · ${item.detail}` : ""}
+                  </Text>
+                </View>
+                <View style={[styles.statusDot, styles.statusDotRun]} />
+              </Pressable>
+            ))}
+          </>
+        ) : null}
 
         <SectionTitle
           label="最近会话"

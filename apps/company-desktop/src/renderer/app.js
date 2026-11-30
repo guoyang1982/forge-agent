@@ -20,6 +20,11 @@ const METHODS = {
   onboardOptions: "company.employees.onboardOptions",
   onboard: "company.employees.onboard",
   bind: "company.employees.bind",
+  openSeat: "company.organization.openSeat",
+  createDepartment: "company.organization.createDepartment",
+  offboard: "company.employees.offboard",
+  setAutonomy: "company.employees.setAutonomy",
+  moveDepartment: "company.employees.moveDepartment",
   goals: "company.goals.list",
   createGoal: "company.goals.create",
   createProject: "company.projects.create",
@@ -55,7 +60,8 @@ const ACCESS_LABEL = { anyone: "所有员工", department: "本部门同事", ma
 const state = {
   companyId: localStorage.getItem("forgeCompany.companyId") || "",
   companyName: localStorage.getItem("forgeCompany.companyName") || "",
-  view: "board",
+  view: "overview",
+  returnView: "overview",
   board: null,
   org: null,
   access: {},
@@ -79,6 +85,7 @@ const state = {
   flowPicked: 0,
   matKind: "file",
   editEmployee: "",
+  orgTab: "people",
   reader: "",
   loading: false,
   sendingComment: false,
@@ -101,6 +108,10 @@ function markdown(text) {
   const preview = window.ForgeMarkdownPreview;
   if (preview?.renderMarkdown) return preview.renderMarkdown(text);
   return `<pre class="md-preview">${esc(text)}</pre>`;
+}
+
+function paintFlowcharts(root) {
+  window.mountFlowcharts?.(root);
 }
 
 function api() {
@@ -248,13 +259,17 @@ function defaultDoc(detail) {
 const PAGE_TEXT = {
   board: ["看板", "从调研到完成一条线。列是流程步骤，写明谁负责、产出什么。"],
   overview: ["总览", "等你处理的事、各项目进展和员工表现。"],
-  organization: ["组织", "部门、员工、项目和调用权限。"],
+  projects: ["项目", "每个项目用哪套流程、在哪个目录干活、进展到哪。从这里登记想法、跳到看板。"],
+  organization: ["组织", "部门、员工、岗位和调用权限。"],
+  newItem: ["登记新想法", "一句话说清问题，选好项目和从哪一步开始。登记后负责的员工马上开始处理。"],
   flows: ["流程设置", "每一步写清谁负责、交什么、要不要你确认、能不能跳过。看板的列就是这里的步骤。"],
 };
 
 function showPage(view) {
+  if (view !== "newItem") state.returnView = view;
   state.view = view;
-  $$(".nav").forEach((button) => button.classList.toggle("on", button.dataset.nav === view));
+  const navOn = view === "newItem" ? state.returnView : view;
+  $$(".nav").forEach((button) => button.classList.toggle("on", button.dataset.nav === navOn));
   $$(".page").forEach((page) => page.classList.toggle("hidden", page.dataset.page !== view));
   $("#pageTitle").textContent = PAGE_TEXT[view][0];
   $("#pageSub").textContent = PAGE_TEXT[view][1];
@@ -269,12 +284,14 @@ function render() {
   const waiting = items.filter((i) => i.status === "wait_you").length;
   $("#navWaitingCount").textContent = waiting ? `${waiting} 待你` : "";
   $("#navPeopleCount").textContent = employees().length || "";
+  $("#navProjectCount").textContent = projects().length || "";
   const flow = flowById(state.board?.flowId);
   $("#railFlow").innerHTML = flow
     ? `<span>流程：<b>${esc(flow.name)}</b></span><span>${esc(flow.steps.map((s) => s.name).join(" → "))}</span>`
     : "";
   if (state.view === "board") renderBoard();
   if (state.view === "overview") renderOverview();
+  if (state.view === "projects") renderProjects();
   if (state.view === "organization") renderOrganization();
   if (state.view === "flows") renderFlows();
   renderReader();
@@ -429,6 +446,7 @@ function renderDrawer() {
   drawer.classList.remove("hidden");
   const body = $(".drawer-body", drawer);
   if (body) body.scrollTop = state.pendingComment ? body.scrollHeight : scroll;
+  paintFlowcharts(drawer);
 }
 
 function renderReader() {
@@ -460,6 +478,7 @@ function renderReader() {
   host.innerHTML = `<div class="reader-bar"><div><p class="muted small">${esc(d.title)}</p><h2 id="readerTitle">${esc(latest.title)}</h2><p class="hint">${esc([step?.name, OUTPUT_STATUS[latest.status], latest.by, formatTime(latest.createdAt)].filter(Boolean).join(" · "))}</p></div><button type="button" class="btn" data-close-reader>关闭</button></div><div class="reader-body">${markdown(latest.bodyMd)}</div>`;
   const body = host.querySelector(".reader-body");
   if (body) body.scrollTop = scroll;
+  paintFlowcharts(host);
 }
 
 function bannerFor(d, step) {
@@ -718,28 +737,47 @@ async function ensureOnboardOptions() {
   }
 }
 
+function setOrgTab(tab) {
+  state.orgTab = tab === "staffing" ? tab : "people";
+  if (state.orgTab !== "people") state.editEmployee = "";
+  $$(".org-tab").forEach((button) => {
+    const on = button.dataset.orgTab === state.orgTab;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  $$("[data-org-panel]").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.dataset.orgPanel !== state.orgTab);
+  });
+}
+
 function renderOrganization() {
   void ensureOnboardOptions().then(() => {
     renderOrgForms();
     renderEmployeeEditor();
   });
+  setOrgTab(state.orgTab);
   const departments = state.org?.departments || [];
   const items = state.board?.items || [];
+  const active = employees();
+  const occupied = new Set(active.map((person) => person.positionId));
+  const vacant = (state.org?.positions || []).filter((position) => !occupied.has(position.id)).length;
+  const summary = $("#orgSummary");
+  if (summary) {
+    summary.textContent = `${departments.length} 个部门 · ${active.length} 人在职 · ${vacant} 个空岗`;
+  }
   $("#departments").innerHTML = departments.map((dept) => {
-    const people = employees().filter((e) => departmentOf(e)?.id === dept.id);
+    const people = active.filter((e) => departmentOf(e)?.id === dept.id);
     const ids = new Set(people.map((p) => p.id));
     const lead = people.find((p) => !p.managerEmployeeId || !ids.has(p.managerEmployeeId));
     const rows = people.map((p) => {
       const open = items.filter((i) => i.owner === p.displayName && i.status !== "done" && i.status !== "dropped").length;
       const mode = state.access[p.id] || "anyone";
       const editing = state.editEmployee === p.id;
-      const skills = p.profile?.skills || [];
-      return `<div class="person${editing ? " on" : ""}"><button type="button" class="person-open" data-edit-employee="${esc(p.id)}" aria-pressed="${editing}"><span class="avatar lg">${esc(p.displayName.slice(0, 1))}</span><span><b>${esc(p.displayName)} <small>${esc(positionOf(p)?.title || "")}</small></b><small>${esc([p.profile?.talentRole || "未绑定人才", `上级 ${employeeName(p.managerEmployeeId) || "—"}`, `负责中 ${open}`].filter(Boolean).join(" · "))}</small><small class="skill-line">${esc(skills.length ? skills.join("、") : "还没有技能")}</small></span></button><label>谁能派活/@他<select data-access="${esc(p.id)}">${Object.entries(ACCESS_LABEL).map(([k, v]) => `<option value="${k}" ${mode === k ? "selected" : ""}>${v}</option>`).join("")}</select></label></div>`;
+      const level = Number.isInteger(p.autonomyLevel) ? `L${p.autonomyLevel}` : "";
+      return `<div class="person${editing ? " on" : ""}"><button type="button" class="person-open" data-edit-employee="${esc(p.id)}" aria-pressed="${editing}"><span class="avatar lg">${esc(p.displayName.slice(0, 1))}</span><span><b>${esc(p.displayName)} <small>${esc(positionOf(p)?.title || "")}</small></b><small>${esc([level, open ? `负责中 ${open}` : "", p.profile?.talentRole || ""].filter(Boolean).join(" · ") || "点开编辑")}</small></span></button><label>派活<select data-access="${esc(p.id)}" aria-label="${esc(`${p.displayName} 派活权限`)}">${Object.entries(ACCESS_LABEL).map(([k, v]) => `<option value="${k}" ${mode === k ? "selected" : ""}>${v}</option>`).join("")}</select></label></div>`;
     }).join("");
-    return `<section class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>${esc(dept.name)}</h2><span class="muted small">${esc(lead ? `负责人 ${lead.displayName} · ` : "")}${people.length} 人</span></div>${rows || `<div class="empty-note">还没有员工。</div>`}</section>`;
-  }).join("") || `<div class="empty-note">还没有部门。</div>`;
-  const flowName = (id) => flowById(id)?.name || "未绑定流程";
-  $("#projectList").innerHTML = projects().map((p) => `<div class="material"><span class="kind">项目</span><span>${esc(p.title)}</span><span class="muted small">${esc(flowName(p.flowId))}</span></div>`).join("") || `<div class="empty-note">还没有项目。</div>`;
+    return `<section class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>${esc(dept.name)}</h2><span class="muted small">${esc(lead ? `${lead.displayName} · ` : "")}${people.length} 人</span></div>${rows || `<div class="empty-note">还没有员工。</div>`}</section>`;
+  }).join("") || `<div class="empty-note">还没有部门。去「编制」新建。</div>`;
   renderOrgForms();
   renderEmployeeEditor();
 }
@@ -775,6 +813,18 @@ function renderEmployeeEditor() {
     model.insertAdjacentHTML("beforeend", `<option value="${esc(currentModel)}">${esc(currentModel)}</option>`);
   }
   model.value = currentModel;
+  const autonomy = $("#bindAutonomy");
+  if (autonomy) {
+    const level = Number.isInteger(employee.autonomyLevel) ? employee.autonomyLevel : 2;
+    autonomy.value = String(Math.min(2, Math.max(0, level)));
+  }
+  const department = $("#bindDepartment");
+  if (department) {
+    const departments = state.org?.departments || [];
+    const currentDept = departmentOf(employee)?.id || "";
+    department.innerHTML = departments.map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("") || `<option value="">还没有部门</option>`;
+    if (currentDept) department.value = currentDept;
+  }
   renderSkillChips($("#bindSkills"), currentTalent, employee);
   const box = $("#bindWorkspaces");
   const sameEmployee = box.dataset.employee === employee.id && box.querySelector("[data-workspace]");
@@ -899,11 +949,17 @@ function workspaceGrantsForSave(employee, container) {
 }
 
 function renderOrgForms() {
-  const options = state.onboard || { positions: [], talents: [], models: [], workspaces: [] };
+  const options = state.onboard || { positions: [], talents: [], models: [], workspaces: [], departments: [], seatCatalog: [] };
   const position = $("#hirePosition");
   const keepPosition = position.value;
   const free = (options.positions || []).filter((p) => !p.occupied);
-  position.innerHTML = free.length ? free.map((p) => `<option value="${esc(p.id)}" data-talent="${esc(p.talentTemplateId || "")}">${esc(p.title)}</option>`).join("") : `<option value="">没有空缺岗位</option>`;
+  position.innerHTML = free.length
+    ? free.map((p) => {
+      const dept = (options.departments || []).find((d) => d.id === p.departmentId)?.name;
+      const label = dept ? `${p.title} · ${dept}` : p.title;
+      return `<option value="${esc(p.id)}" data-talent="${esc(p.talentTemplateId || "")}">${esc(label)}</option>`;
+    }).join("")
+    : `<option value="">没有空缺岗位</option>`;
   if (keepPosition && free.some((p) => p.id === keepPosition)) position.value = keepPosition;
   const talent = $("#hireTalent");
   const keepTalent = talent.value;
@@ -913,9 +969,85 @@ function renderOrgForms() {
   $("#hireModel").innerHTML = `<option value="">默认模型</option>${(options.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join("")}`;
   renderSkillChips($("#hireSkills"), talent.value, null);
   renderWorkspacePicker($("#hireWorkspaces"));
-  const workspaceOptions = (options.workspaces || []).map((w) => `<option value="${esc(w.id)}">${esc(w.label || w.rootPath)}</option>`).join("");
-  $("#workspaceChoice").innerHTML = workspaceOptions || `<option value="">没有可用目录</option>`;
-  $("#workspaceProject").innerHTML = projects().map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("") || `<option value="">先新建项目</option>`;
+  const seatDept = $("#seatDepartment");
+  if (seatDept) {
+    const keepDept = seatDept.value;
+    seatDept.innerHTML = (options.departments || []).map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("") || `<option value="">先有部门</option>`;
+    if (keepDept && (options.departments || []).some((d) => d.id === keepDept)) seatDept.value = keepDept;
+  }
+  const seatTitle = $("#seatTitle");
+  if (seatTitle) {
+    const keepTitle = seatTitle.value;
+    seatTitle.innerHTML = (options.seatCatalog || []).map((s) => `<option value="${esc(s.title)}">${esc(`${s.title} · ${s.department}`)}</option>`).join("") || `<option value="">没有岗位类型</option>`;
+    if (keepTitle && (options.seatCatalog || []).some((s) => s.title === keepTitle)) seatTitle.value = keepTitle;
+  }
+}
+
+// ─── projects ───────────────────────────────────────────────────────────
+
+function workspaceOptions(selected = "", empty = "暂不绑定") {
+  const workspaces = state.onboard?.workspaces || [];
+  return `<option value="">${esc(empty)}</option>${workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === selected ? "selected" : ""}>${esc(w.label || w.rootPath)}</option>`).join("")}`;
+}
+
+function flowOptions(selected = "") {
+  const flows = editableFlows().length ? editableFlows() : state.board?.flows || [];
+  const pick = selected || state.board?.flowId || flows[0]?.id || "";
+  return flows.map((f) => `<option value="${esc(f.id)}" ${f.id === pick ? "selected" : ""}>${esc(f.name)}</option>`).join("") || `<option value="">产品全流程</option>`;
+}
+
+function renderProjects() {
+  if (!state.onboard) {
+    void ensureOnboardOptions().then(() => {
+      if (state.view === "projects") renderProjects();
+    });
+  }
+  const flowSelect = $("#newProjectFlow");
+  if (document.activeElement !== flowSelect) flowSelect.innerHTML = flowOptions(flowSelect.value);
+  const workspaceSelect = $("#newProjectWorkspace");
+  if (document.activeElement !== workspaceSelect) workspaceSelect.innerHTML = workspaceOptions(workspaceSelect.value);
+  const items = state.board?.items || [];
+  const noStaff = employees().length === 0;
+  $("#projectList").innerHTML = projects().map((p) => {
+    const flow = flowById(p.flowId);
+    const its = items.filter((i) => i.projectId === p.id);
+    const open = its.filter((i) => i.status !== "done" && i.status !== "dropped");
+    const waiting = its.filter((i) => i.status === "wait_you").length;
+    const by = PHASES.map((ph) => its.filter((i) => {
+      const step = flow?.steps.find((s) => s.id === i.stepId);
+      return (step?.terminal || i.status === "dropped" ? "完成" : step?.phase) === ph;
+    }).length);
+    const bound = p.workspaces || [];
+    const dir = bound.length
+      ? bound.map((w) => `<code title="${esc(w.rootPath)}">${esc(w.rootPath)}</code>`).join("")
+      : `<span class="warn-note">未绑定，员工会在各自默认目录干活</span>`;
+    return `<section class="card project-card">
+      <div class="row project-head"><h2>${esc(p.title)}</h2><span class="muted small">${esc(`${open.length} 进行中${waiting ? ` · ${waiting} 待你` : ""} · 共 ${its.length} 项`)}</span></div>
+      <div class="bar">${by.map((n, i) => `<span title="${esc(`${PHASES[i]} ${n}`)}" style="width:${its.length ? Math.round((n / its.length) * 100) : 0}%;background:${PHASE_COLOR[PHASES[i]]}"></span>`).join("")}</div>
+      <dl class="project-meta">
+        <dt>流程</dt><dd><select data-project-flow="${esc(p.id)}" aria-label="${esc(`${p.title} 使用的流程`)}">${flowOptions(p.flowId)}</select></dd>
+        <dt>工作目录</dt><dd class="project-dir">${dir}<select data-project-workspace="${esc(p.id)}" aria-label="${esc(`${p.title} 的工作目录`)}">${workspaceOptions(bound[0]?.id || "", bound.length ? "更换目录…" : "选择目录…")}</select></dd>
+      </dl>
+      <div class="row wrap">
+        <button type="button" class="btn primary" data-project-new="${esc(p.id)}" ${noStaff ? "disabled title=\"先到「组织」招聘员工\"" : ""}>+ 登记想法</button>
+        <button type="button" class="btn ghost" data-project-board="${esc(p.id)}">看板</button>
+      </div>
+    </section>`;
+  }).join("") || `<div class="card empty-note">还没有项目。${noStaff ? "先到「组织」招聘至少一位员工，再回来新建项目。" : "在上面填名字新建第一个。"}</div>`;
+}
+
+function openNewItem(projectId = "") {
+  const form = $("#newItemForm");
+  if (state.view !== "newItem") {
+    form.reset();
+    showPage("newItem");
+  }
+  renderNewItemForm();
+  if (projectId && projects().some((p) => p.id === projectId)) {
+    $("#newItemProject").value = projectId;
+    renderNewItemForm();
+  }
+  form.elements.title.focus();
 }
 
 // ─── flow settings ──────────────────────────────────────────────────────
@@ -954,16 +1086,68 @@ function flowIssues(flow) {
   return issues;
 }
 
+function fillSelect(select, options, selected) {
+  if (!select) return;
+  const keepFocus = document.activeElement === select;
+  select.replaceChildren();
+  for (const option of options) {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    if (option.value === selected) node.selected = true;
+    select.append(node);
+  }
+  if (selected != null) select.value = selected;
+  if (keepFocus) select.focus();
+}
+
+function selectFlowById(flowId) {
+  if (flowId === "__new") return false;
+  const flow = editableFlows().find((entry) => entry.id === flowId);
+  if (!flow) return false;
+  state.flowEdit = structuredClone(flow);
+  state.flowPicked = 0;
+  return true;
+}
+
+function createFlowFromTemplate(templateId) {
+  const template = (state.flowsCatalog.templates || []).find((entry) => entry.id === templateId)
+    || state.flowsCatalog.templates?.[0];
+  if (!template) return false;
+  state.flowEdit = {
+    ...structuredClone(template),
+    id: "",
+    name: `${template.name}（新）`,
+    isNew: true,
+    version: 0,
+  };
+  state.flowPicked = 0;
+  return true;
+}
+
 function renderFlows() {
   ensureFlowEdit();
   const flows = editableFlows();
-  const select = $("#flowSelect");
-  select.innerHTML = flows.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("") + (state.flowEdit?.isNew ? `<option value="__new" selected>${esc(state.flowEdit.name)}（未保存）</option>` : "");
-  if (state.flowEdit && !state.flowEdit.isNew) select.value = state.flowEdit.id;
-  $("#templateSelect").innerHTML = (state.flowsCatalog.templates || []).map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
   const flow = state.flowEdit;
+  const selected = flow?.isNew ? "__new" : flow?.id || "";
+  fillSelect(
+    $("#flowSelect"),
+    [
+      ...flows.map((entry) => ({ value: entry.id, label: entry.name })),
+      ...(flow?.isNew ? [{ value: "__new", label: `${flow.name}（未保存）` }] : []),
+    ],
+    selected,
+  );
+  fillSelect(
+    $("#templateSelect"),
+    [
+      { value: "", label: "+ 从模板新建…" },
+      ...(state.flowsCatalog.templates || []).map((entry) => ({ value: entry.id, label: entry.name })),
+    ],
+    "",
+  );
   if (!flow) {
-    $("#flowNodes").innerHTML = `<div class="empty-note">还没有流程，用上面的模板新建一个。</div>`;
+    $("#flowNodes").innerHTML = `<div class="empty-note">还没有流程，从上面的模板新建一个。</div>`;
     $("#stepEditor").innerHTML = "";
     $("#flowIssues").innerHTML = "";
     $("#flowProjects").innerHTML = "";
@@ -973,22 +1157,23 @@ function renderFlows() {
   const picked = Math.min(state.flowPicked, flow.steps.length - 1);
   state.flowPicked = picked;
   $("#flowNodes").innerHTML = flow.steps.map((s, i) => {
-    const flags = [s.confirm ? "交付后需你确认" : "", s.optional ? "可跳过" : ""].filter(Boolean).join(" · ");
     const back = s.onReject ? flow.steps.find((x) => x.id === s.onReject) : null;
     const phase = s.phase || (s.terminal ? "完成" : "");
+    const meta = s.terminal
+      ? "结束"
+      : [ROLE_LABEL[s.role || "custom"], stepWho(s)].filter(Boolean).join(" · ");
     return `<div class="flow-cell"><button type="button" class="flow-node${i === picked ? " on" : ""}${s.terminal ? " end" : ""}" data-pick-step="${i}">
       ${phase ? `<span class="phase p${Math.max(0, PHASES.indexOf(phase))}">${esc(phase)}</span>` : ""}
       <b>${i + 1}. ${esc(s.name)}</b>
-      <span class="muted small">${esc(s.terminal ? "流程结束" : `${ROLE_LABEL[s.role || "custom"]} · ${stepWho(s)}`)}</span>
-      ${s.terminal ? "" : `<span class="out">产出：${esc(s.output?.name || "未填写")}</span>`}
-      ${flags ? `<span class="flags">${esc(flags)}</span>` : ""}
-      ${s.terminal ? "" : `<span class="back${back ? " on" : ""}">${esc(back ? (back.id === s.id ? "退回：原地修改" : `打回 → ${back.name}`) : "不能打回")}</span>`}
-    </button>${i < flow.steps.length - 1 ? `<span class="flow-gap"><button type="button" class="add-step" data-insert-step="${i + 1}" aria-label="${esc(`在「${s.name}」后面加一步`)}">+</button><span aria-hidden="true">→</span></span>` : ""}</div>`;
+      <span class="muted small">${esc(meta)}</span>
+      ${s.terminal ? "" : `<span class="out">${esc(s.output?.name || "未填产出")}</span>`}
+      ${s.terminal || !back ? "" : `<span class="back on">${esc(back.id === s.id ? "原地修改" : `打回 ${back.name}`)}</span>`}
+    </button>${i < flow.steps.length - 1 ? `<span class="flow-gap"><button type="button" class="add-step" data-insert-step="${i + 1}" aria-label="${esc(`在「${s.name}」后加一步`)}">+</button></span>` : ""}</div>`;
   }).join("");
   renderStepEditor(flow, picked);
   renderFlowChecks();
   $("#flowProjects").innerHTML = flow.isNew
-    ? `<p class="muted small">保存后可以选择项目。</p>`
+    ? `<p class="muted small">保存后可绑定项目。</p>`
     : projects().map((p) => `<label class="check-row"><input type="checkbox" data-bind-project="${esc(p.id)}" ${p.flowId === flow.id ? "checked" : ""} /><span class="grow">${esc(p.title)}</span><span class="muted small">${esc(p.flowId === flow.id ? "使用中" : flowById(p.flowId)?.name || "未绑定")}</span></label>`).join("") || `<div class="empty-note">还没有项目。</div>`;
 }
 
@@ -1007,39 +1192,39 @@ function renderStepEditor(flow, picked) {
   const h = s.handoff || { kind: "none" };
   const people = employees().map((e) => `<option value="${esc(e.id)}" ${h.employeeId === e.id ? "selected" : ""}>${esc(e.displayName)} · ${esc(positionOf(e)?.title || "")}</option>`).join("");
   const depts = (state.org?.departments || []).map((d) => `<option value="${esc(d.id)}" ${h.departmentId === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("");
-  const backOptions = flow.steps.slice(0, picked + 1).filter((x) => !x.terminal).map((x) => `<option value="${esc(x.id)}" ${s.onReject === x.id ? "selected" : ""}>${esc(x.id === s.id ? `${x.name}（原地修改）` : x.name)}</option>`).join("");
+  const backOptions = flow.steps.slice(0, picked + 1).filter((x) => !x.terminal).map((x) => `<option value="${esc(x.id)}" ${s.onReject === x.id ? "selected" : ""}>${esc(x.id === s.id ? `${x.name}（原地）` : x.name)}</option>`).join("");
   $("#stepEditor").innerHTML = `
     <div class="row wrap" style="align-items:center">
-      <h2 class="grow">编辑「${esc(s.name)}」 <span class="muted small">第 ${picked + 1} 步</span></h2>
-      <button type="button" class="btn sm" data-move-step="-1" ${end || picked === 0 ? "disabled" : ""}>← 前移</button>
-      <button type="button" class="btn sm" data-move-step="1" ${end || picked >= flow.steps.length - 2 ? "disabled" : ""}>后移 →</button>
-      <button type="button" class="btn sm" data-insert-step="${picked + 1}" ${end ? "disabled" : ""}>+ 在后面加一步</button>
+      <h2 class="grow">${esc(s.name)} <span class="muted small">第 ${picked + 1} 步</span></h2>
+      <button type="button" class="btn sm" data-move-step="-1" ${end || picked === 0 ? "disabled" : ""}>前移</button>
+      <button type="button" class="btn sm" data-move-step="1" ${end || picked >= flow.steps.length - 2 ? "disabled" : ""}>后移</button>
+      <button type="button" class="btn sm" data-insert-step="${picked + 1}" ${end ? "disabled" : ""}>+ 步骤</button>
       <button type="button" class="btn sm danger" data-remove-step ${end || flow.steps.length <= 2 ? "disabled" : ""}>删除</button>
     </div>
-    ${end ? `<div class="empty-note">「完成」是终点，固定在最后，不能删除或移动。可以改名字。</div>` : ""}
+    ${end ? `<p class="muted small">终点固定在最后，只能改名字。</p>` : ""}
     <div class="grid-fields">
-      <label>步骤名称<input data-field="name" maxlength="40" value="${esc(s.name)}" /></label>
-      <label>所属阶段（看板上分组）<select data-field="phase">${PHASES.map((p) => `<option ${((s.phase || (end ? "完成" : "交付")) === p) ? "selected" : ""}>${p}</option>`).join("")}</select></label>
-      ${end ? "" : `<label>这一步做什么<select data-field="role">${Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}" ${(s.role || "custom") === k ? "selected" : ""}>${v}</option>`).join("")}</select><span class="hint">${esc(ROLE_DESC[s.role || "custom"])}</span></label>`}
+      <label>名称<input data-field="name" maxlength="40" value="${esc(s.name)}" /></label>
+      <label>阶段<select data-field="phase">${PHASES.map((p) => `<option ${((s.phase || (end ? "完成" : "交付")) === p) ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+      ${end ? "" : `<label>做什么<select data-field="role">${Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}" ${(s.role || "custom") === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}
     </div>
     ${end ? "" : `
-    ${human ? `<div class="empty-note">这一步等你处理：卡片会显示「等你处理」，并出现在总览的「待你处理」里。</div>` : `
+    ${human ? `<p class="muted small">这一步等你处理，会出现在总览「待你处理」。</p>` : `
     <div class="grid-fields">
-      <label>进入时交给<select data-field="handoffKind"><option value="none" ${h.kind === "none" ? "selected" : ""}>保持当前负责人</option><option value="employee" ${h.kind === "employee" ? "selected" : ""}>指定员工</option><option value="department" ${h.kind === "department" ? "selected" : ""}>交给部门（负责人挑人）</option></select></label>
+      <label>交给<select data-field="handoffKind"><option value="none" ${h.kind === "none" ? "selected" : ""}>当前负责人</option><option value="employee" ${h.kind === "employee" ? "selected" : ""}>指定员工</option><option value="department" ${h.kind === "department" ? "selected" : ""}>部门负责人挑人</option></select></label>
       ${h.kind === "employee" ? `<label>员工<select data-field="employeeId"><option value="">请选择</option>${people}</select></label>` : ""}
       ${h.kind === "department" ? `<label>部门<select data-field="departmentId"><option value="">请选择</option>${depts}</select></label>` : ""}
     </div>
     <div class="row wrap">
-      ${h.kind === "department" ? `<label class="check"><input type="checkbox" data-field="split" ${h.split ? "checked" : ""} />允许拆成 2–5 个并行子任务</label>` : ""}
-      <label class="check"><input type="checkbox" data-field="confirm" ${s.confirm ? "checked" : ""} />交付后要你确认才进入下一步</label>
+      ${h.kind === "department" ? `<label class="check"><input type="checkbox" data-field="split" ${h.split ? "checked" : ""} />可拆并行子任务</label>` : ""}
+      <label class="check"><input type="checkbox" data-field="confirm" ${s.confirm ? "checked" : ""} />交付后需你确认</label>
     </div>`}
     <div class="grid-fields">
-      <label>这一步的产出物<input data-field="outputName" maxlength="40" value="${esc(s.output?.name || "")}" placeholder="例如：需求文档、运营方案" /></label>
-      <label>打回时退到<select data-field="onReject"><option value="">不能打回</option>${backOptions}</select></label>
+      <label>产出物<input data-field="outputName" maxlength="40" value="${esc(s.output?.name || "")}" placeholder="例如：需求文档" /></label>
+      <label>打回退到<select data-field="onReject"><option value="">不能打回</option>${backOptions}</select></label>
     </div>
-    <label>产出物要包含的小节（每行一个，员工按这个模板交）<textarea data-field="sections" rows="3">${esc((s.output?.sections || []).join("\n"))}</textarea></label>
-    <label class="check"><input type="checkbox" data-field="optional" ${s.optional ? "checked" : ""} />登记新想法时可以跳过这一步</label>
-    <label>本步骤要求（写进执行指令）<textarea data-field="instructions" rows="3" maxlength="4000">${esc(s.instructions || "")}</textarea></label>`}`;
+    <label>产出小节（每行一个）<textarea data-field="sections" rows="2">${esc((s.output?.sections || []).join("\n"))}</textarea></label>
+    <label class="check"><input type="checkbox" data-field="optional" ${s.optional ? "checked" : ""} />登记时可跳过</label>
+    <label>执行要求<textarea data-field="instructions" rows="2" maxlength="4000">${esc(s.instructions || "")}</textarea></label>`}`;
 }
 
 function updateStep(field, value) {
@@ -1104,7 +1289,7 @@ function renderNewItemForm() {
   const form = $("#newItemForm");
   const select = $("#newItemProject");
   const keep = select.value;
-  select.innerHTML = projects().map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("") || `<option value="">先在「组织」里新建项目</option>`;
+  select.innerHTML = projects().map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("") || `<option value="">先在「项目」里新建项目</option>`;
   if (keep && projects().some((p) => p.id === keep)) select.value = keep;
   else if (state.project !== "all") select.value = state.project;
   const project = (state.board?.projects || []).find((p) => p.id === select.value);
@@ -1212,7 +1397,13 @@ document.addEventListener("click", async (event) => {
     await loadAll();
     return;
   }
+  if (target.dataset.orgTab) {
+    setOrgTab(target.dataset.orgTab);
+    renderOrganization();
+    return;
+  }
   if (target.dataset.editEmployee) {
+    state.orgTab = "people";
     state.editEmployee = target.dataset.editEmployee;
     renderOrganization();
     $("#employeeEditor")?.scrollIntoView({ block: "nearest" });
@@ -1223,6 +1414,12 @@ document.addEventListener("click", async (event) => {
     return renderOrganization();
   }
   if (target.dataset.nav) return showPage(target.dataset.nav);
+  if (target.dataset.projectNew) return openNewItem(target.dataset.projectNew);
+  if (target.dataset.projectBoard) {
+    state.project = target.dataset.projectBoard;
+    state.mine = false;
+    return showPage("board");
+  }
   if (target.dataset.open) return openItem(target.dataset.open);
   if (target.hasAttribute("data-toggle-done") || target.id === "doneToggle") {
     state.showDone = !state.showDone;
@@ -1355,18 +1552,43 @@ document.addEventListener("change", async (event) => {
     return;
   }
   if (target.id === "newItemProject") return renderNewItemForm();
+  if (target.dataset.projectFlow) {
+    try {
+      await run("切换项目流程", () => invoke(METHODS.setProjectFlow, { projectId: target.dataset.projectFlow, flowId: target.value }));
+      toast("流程已切换，新登记的想法按新流程走。");
+    } catch {}
+    return loadAll();
+  }
+  if (target.dataset.projectWorkspace) {
+    if (!target.value) return;
+    try {
+      await run("绑定目录", () => invoke(METHODS.bindProjectWorkspaces, { projectId: target.dataset.projectWorkspace, workspaceIds: [target.value] }));
+      toast("目录已绑定，在职员工都拿到了这个目录的写权限。");
+    } catch {}
+    return loadAll();
+  }
   if (target.id === "hirePosition") {
     const suggested = target.selectedOptions[0]?.dataset.talent;
     if (suggested) $("#hireTalent").value = suggested;
     renderSkillChips($("#hireSkills"), $("#hireTalent").value, null);
     return;
   }
+  if (target.id === "seatTitle") {
+    const catalog = (state.onboard?.seatCatalog || []).find((s) => s.title === target.value);
+    const dept = (state.onboard?.departments || []).find((d) => d.name === catalog?.department);
+    if (dept) $("#seatDepartment").value = dept.id;
+    return;
+  }
   if (target.id === "flowSelect") {
-    const flow = editableFlows().find((f) => f.id === target.value);
-    if (flow) {
-      state.flowEdit = structuredClone(flow);
-      state.flowPicked = 0;
-    }
+    if (!selectFlowById(target.value)) toast("没找到这个流程", true);
+    return renderFlows();
+  }
+  if (target.id === "templateSelect") {
+    const templateId = target.value;
+    target.value = "";
+    if (!templateId) return;
+    if (!createFlowFromTemplate(templateId)) return toast("没有可用模板", true);
+    toast(`已从「${state.flowEdit.name.replace(/（新）$/, "")}」模板新建，保存后才会进列表。`);
     return renderFlows();
   }
   if (target.dataset.bindProject && state.flowEdit) {
@@ -1467,22 +1689,17 @@ $("#createCompanyForm").addEventListener("submit", async (event) => {
     state.companyName = company.name || name;
     localStorage.setItem("forgeCompany.companyId", state.companyId);
     localStorage.setItem("forgeCompany.companyName", state.companyName);
-    toast("公司已创建。到「组织」里招聘员工、新建项目。");
+    toast("公司已创建。先到「组织」招聘员工，再到「项目」新建项目。");
     await loadAll();
     showPage("organization");
   } catch {}
 });
 
 $("#newItemBtn").addEventListener("click", () => {
-  const form = $("#newItemForm");
-  const opening = form.classList.contains("hidden");
-  form.classList.toggle("hidden", !opening);
-  if (opening) {
-    renderNewItemForm();
-    form.elements.title.focus();
-  }
+  if (state.view === "newItem") return $("#newItemForm").elements.title.focus();
+  openNewItem(state.view === "board" && state.project !== "all" ? state.project : "");
 });
-$("#cancelNewItem").addEventListener("click", () => $("#newItemForm").classList.add("hidden"));
+$("#cancelNewItem").addEventListener("click", () => showPage(state.returnView));
 
 $("#newItemForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1490,7 +1707,7 @@ $("#newItemForm").addEventListener("submit", async (event) => {
   const title = form.elements.title.value.trim();
   const projectId = form.elements.projectId.value;
   const ownerId = employees()[0]?.id;
-  if (!projectId) return toast("先在「组织」里新建一个项目", true);
+  if (!projectId) return toast("先在「项目」里新建一个项目", true);
   if (!ownerId) return toast("先在「组织」里招聘至少一位员工", true);
   if (!title) return;
   try {
@@ -1504,7 +1721,6 @@ $("#newItemForm").addEventListener("submit", async (event) => {
       ownerId,
     }));
     form.reset();
-    form.classList.add("hidden");
     state.mine = false;
     state.query = "";
     $("#boardSearch").value = "";
@@ -1513,6 +1729,7 @@ $("#newItemForm").addEventListener("submit", async (event) => {
     if (state.selectedId) sessionStorage.setItem("forgeCompany.selectedId", state.selectedId);
     state.tab = "flow";
     state.view = "board";
+    state.returnView = "board";
     await loadAll();
     showPage("board");
   } catch {}
@@ -1565,16 +1782,40 @@ $("#bindForm").addEventListener("submit", async (event) => {
   const talentTemplateId = form.elements.talentTemplateId.value;
   if (!employee) return;
   if (!talentTemplateId) return toast("先选择人才包", true);
+  const autonomyLevel = Number(form.elements.autonomyLevel?.value ?? 2);
+  const departmentId = form.elements.departmentId?.value || "";
+  const currentDept = departmentOf(employee)?.id || "";
   try {
-    await run("保存员工", () => invoke(METHODS.bind, {
-      employeeId: employee.id,
-      talentTemplateId,
-      modelProfileId: form.elements.modelProfileId.value || undefined,
-      workspaces: workspaceGrantsForSave(employee, $("#bindWorkspaces")),
-    }));
-    toast(`已保存 ${employee.displayName} 的人才包、模型和目录。`);
+    await run("保存员工", async () => {
+      await invoke(METHODS.bind, {
+        employeeId: employee.id,
+        talentTemplateId,
+        modelProfileId: form.elements.modelProfileId.value || undefined,
+        workspaces: workspaceGrantsForSave(employee, $("#bindWorkspaces")),
+      });
+      if (autonomyLevel !== employee.autonomyLevel) {
+        await invoke(METHODS.setAutonomy, { employeeId: employee.id, autonomyLevel });
+      }
+      if (departmentId && departmentId !== currentDept) {
+        await invoke(METHODS.moveDepartment, { employeeId: employee.id, departmentId });
+      }
+    });
+    toast(`已保存 ${employee.displayName} 的配置。`);
     $("#bindWorkspaces").dataset.employee = "";
     workspacePages.delete("bindWorkspaces");
+    await loadAll();
+  } catch {}
+});
+
+$("#offboardEmployee")?.addEventListener("click", async () => {
+  const employee = employees().find((person) => person.id === state.editEmployee);
+  if (!employee) return;
+  if (!window.confirm(`确认让 ${employee.displayName} 离职并腾出岗位？`)) return;
+  try {
+    await run("离职", () => invoke(METHODS.offboard, { employeeId: employee.id }));
+    state.editEmployee = "";
+    state.onboard = null;
+    toast(`${employee.displayName} 已离职，岗位已空出。`);
     await loadAll();
   } catch {}
 });
@@ -1582,18 +1823,51 @@ $("#bindForm").addEventListener("submit", async (event) => {
 $("#hireForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  if (!form.elements.positionId.value) return toast("先开空岗或等有空缺岗位", true);
   try {
     await run("入职", () => invoke(METHODS.onboard, {
       displayName: form.elements.displayName.value.trim(),
       positionId: form.elements.positionId.value,
       talentTemplateId: form.elements.talentTemplateId.value,
       modelProfileId: form.elements.modelProfileId.value || undefined,
+      autonomyLevel: Number(form.elements.autonomyLevel?.value ?? 2),
       workspaces: readWorkspaceGrants($("#hireWorkspaces")),
     }));
     form.reset();
+    if (form.elements.autonomyLevel) form.elements.autonomyLevel.value = "2";
     state.onboard = null;
     workspacePages.delete("hireWorkspaces");
+    state.orgTab = "people";
     toast("员工已入职。");
+    await loadAll();
+  } catch {}
+});
+
+$("#seatForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const departmentId = form.elements.departmentId.value;
+  const title = form.elements.title.value;
+  if (!departmentId || !title) return toast("先选部门和岗位类型", true);
+  try {
+    await run("开空岗", () => invoke(METHODS.openSeat, { departmentId, title }));
+    state.onboard = null;
+    toast(`已开空岗：${title}`);
+    await loadAll();
+  } catch {}
+});
+
+$("#departmentForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = form.elements.name.value.trim();
+  if (!name) return toast("先写部门名称", true);
+  try {
+    await run("新建部门", () => invoke(METHODS.createDepartment, { name }));
+    form.reset();
+    state.onboard = null;
+    state.orgTab = "people";
+    toast(`已新建部门：${name}`);
     await loadAll();
   } catch {}
 });
@@ -1602,40 +1876,34 @@ $("#projectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const title = form.elements.title.value.trim();
+  const flowId = form.elements.flowId.value;
+  const workspaceId = form.elements.workspaceId.value;
   const ownerId = employees()[0]?.id;
-  if (!ownerId) return toast("先招聘至少一位员工", true);
+  if (!title) return;
+  if (!ownerId) return toast("先到「组织」招聘至少一位员工", true);
   try {
     let goalId = state.goals[0]?.id;
     if (!goalId) {
       const goal = await run("建目标", () => invoke(METHODS.createGoal, { title: "公司目标", ownerId }));
       goalId = goal.id;
     }
-    await run("新建项目", () => invoke(METHODS.createProject, { goalId, title }));
+    const project = await run("新建项目", () => invoke(METHODS.createProject, { goalId, title }));
+    const notes = [];
+    if (flowId && flowId !== state.board?.flowId) {
+      try {
+        await run("设置流程", () => invoke(METHODS.setProjectFlow, { projectId: project.id, flowId }));
+      } catch { notes.push("流程没设上"); }
+    }
+    if (workspaceId) {
+      try {
+        await run("绑定目录", () => invoke(METHODS.bindProjectWorkspaces, { projectId: project.id, workspaceIds: [workspaceId] }));
+      } catch { notes.push("目录没绑上"); }
+    }
     form.reset();
-    toast("项目已建好，默认使用产品全流程。");
+    toast(notes.length ? `项目已建好，但${notes.join("、")}，可在卡片上重试。` : "项目已建好，登记第一个想法吧。");
     await loadAll();
+    if (!notes.length) openNewItem(project.id);
   } catch {}
-});
-
-$("#projectWorkspaceForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const projectId = form.elements.projectId.value;
-  const workspaceId = form.elements.workspaceId.value;
-  if (!projectId || !workspaceId) return toast("先选项目和目录", true);
-  try {
-    await run("绑定目录", () => invoke(METHODS.bindProjectWorkspaces, { projectId, workspaceIds: [workspaceId] }));
-    toast("目录已绑定到项目。");
-    await loadAll();
-  } catch {}
-});
-
-$("#newFlowBtn").addEventListener("click", () => {
-  const template = (state.flowsCatalog.templates || []).find((t) => t.id === $("#templateSelect").value) || state.flowsCatalog.templates?.[0];
-  if (!template) return;
-  state.flowEdit = { ...structuredClone(template), id: "", name: `${template.name}（新）`, isNew: true, version: 0 };
-  state.flowPicked = 0;
-  renderFlows();
 });
 
 $("#saveFlowBtn").addEventListener("click", async () => {
@@ -1676,5 +1944,10 @@ setInterval(() => {
   const busy = (state.board?.items || []).some((i) => i.status === "running" || i.status === "queued");
   if (busy && (state.view === "board" || state.view === "overview")) void loadAll();
 }, 8000);
+
+import("./flowchart.js").then((mod) => {
+  window.mountFlowcharts = mod.mountFlowcharts;
+  paintFlowcharts(document);
+}).catch(() => {});
 
 loadAll().catch((error) => setStatus(`连接失败：${errorMessage(error)}`, true));

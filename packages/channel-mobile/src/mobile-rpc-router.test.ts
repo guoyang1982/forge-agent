@@ -198,6 +198,48 @@ afterEach(() => {
 });
 
 describe("MobileRpcRouter", () => {
+  it("shows only inbox items from shared projects and marks only those", async () => {
+    const { root, outside, registry } = fixture();
+    const marked: unknown[] = [];
+    const daemon: AdapterDaemonBridge = {
+      async request(method: string, params?: unknown) {
+        if (method === "list_sessions") {
+          return { sessions: [{ id: "s_in", cwd: root }, { id: "s_out", cwd: outside }] };
+        }
+        if (method === "inbox.list") {
+          return {
+            items: [
+              { id: "i_in", sessionId: "s_in", kind: "run_failed", title: "运行失败", count: 2, updatedAt: "t" },
+              { id: "i_out", sessionId: "s_out", kind: "run_failed", title: "运行失败", count: 1, updatedAt: "t" },
+            ],
+            unread: 2,
+          };
+        }
+        if (method === "inbox.mark_read") {
+          marked.push(params);
+          return { ok: true, changed: 1 };
+        }
+        return {};
+      },
+    };
+    const router = createRouter(registry, daemon, [root]);
+    const listed = await router.handle(
+      "device_000001",
+      { type: "rpc.request", id: "request_inbox", method: "inbox.list", params: {} },
+      () => undefined,
+    );
+    expect(listed).toMatchObject({ ok: true, result: { items: [{ id: "i_in", cwd: root, count: 2 }] } });
+    expect((listed as { result: { items: unknown[] } }).result.items).toHaveLength(1);
+
+    const mark = await router.handle(
+      "device_000001",
+      { type: "rpc.request", id: "request_mark", method: "inbox.markRead", params: { ids: ["i_in", "i_out"] } },
+      () => undefined,
+    );
+    expect(mark).toMatchObject({ ok: true, result: { changed: 1 } });
+    expect(marked).toEqual([{ ids: ["i_in"] }]);
+  });
+
   it("filters session results and rejects a symlink escape", async () => {
     const { root, outside, escape, registry } = fixture();
     let listSessionCalls = 0;

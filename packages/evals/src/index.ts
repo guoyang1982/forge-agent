@@ -8,3 +8,9 @@ export {
   looksSensitiveString,
 } from "./regression-case.js";
 export type { RegressionCandidateInput } from "./regression-case.js";
+export {
+  captureRegressionTask,
+  mergeRegressionTasks,
+  redactText,
+  type CapturedRegressionTask,
+} from "./failure-capture.js";

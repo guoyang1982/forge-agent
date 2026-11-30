@@ -272,6 +272,7 @@ function stripDaemonForFile(cfg: ForgeConfig): Partial<ForgeConfig> {
     skills: cfg.skills,
     ui: cfg.ui,
     reflection: cfg.reflection,
+    dispatch: cfg.dispatch,
     permissions: cfg.permissions,
     runtimes: cfg.runtimes,
   };

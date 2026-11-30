@@ -90,6 +90,8 @@ forge automation runs <id> [--limit 20]
 - **Daemon 必须常驻**，Cron 到点才会触发。
 - 重启后重新加载任务；错过窗口会补跑一次。
 - 上次运行仍在 `running` 时，本次调度跳过（`skipped`）。
+- 「继续会话」模式的自动化到点时，若该会话正在运行，会顺延 2 分钟，避免打断当前运行。
+- 会话唤醒触发（`wakeup`）由 Agent 安排：到点运行一次，或按间隔重复到设定次数后自动停用，见 [Agent 能力 · 会话唤醒](agent-capabilities.md#会话唤醒schedule_wakeup)。
 - 手动运行仍需 Daemon 在线：`pnpm start:daemon` 或由 Desktop 自动拉起。
 
 ---

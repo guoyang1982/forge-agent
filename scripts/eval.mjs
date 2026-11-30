@@ -296,6 +296,29 @@ async function main() {
   await run(["run", "调用 echo 工具说 eval-ok", "--cwd", workspace]);
   console.log("\n✓ echo run\n");
 
+  // Replay captured regression cases (forge stats capture → .forge/eval/regressions.json).
+  const tasksFile = process.env.FORGE_EVAL_TASKS;
+  if (tasksFile) {
+    const tasks = JSON.parse(readFileSync(tasksFile, "utf8"));
+    if (!Array.isArray(tasks)) throw new Error(`${tasksFile} must be a JSON array of tasks`);
+    const failures = [];
+    for (const task of tasks) {
+      console.log(`--- regression: ${task.name} ---`);
+      try {
+        const result = await run(["run", task.prompt, "--cwd", workspace], { capture: true });
+        // A replay passes when the run completes; the captured reason must not recur.
+        if (task.expectNoFailure && /✖/.test(result.stdout + result.stderr)) {
+          throw new Error(`run reported an error (was ${task.expectNoFailure})`);
+        }
+        console.log(`✓ ${task.name}`);
+      } catch (error) {
+        failures.push(`${task.name}: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
+        console.log(`✗ ${task.name}`);
+      }
+    }
+    if (failures.length) throw new Error(`regressions failed:\n${failures.join("\n")}`);
+  }
+
   console.log("\n=== Eval passed ===");
   cleanup();
 }

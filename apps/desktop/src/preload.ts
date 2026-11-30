@@ -915,6 +915,33 @@ const api = {
       ok: boolean;
       canceled: boolean;
     }>,
+  listInbox: (payload?: { unreadOnly?: boolean; limit?: number }) =>
+    ipcRenderer.invoke("forge:inbox-list", payload ?? {}) as Promise<{
+      items: Array<{
+        id: string;
+        sessionId: string;
+        kind: string;
+        title: string;
+        detail?: string;
+        count: number;
+        updatedAt: string;
+        readAt?: string;
+      }>;
+      unread: number;
+    }>,
+  failureStats: (payload?: { days?: number }) =>
+    ipcRenderer.invoke("forge:failure-stats", payload ?? {}) as Promise<{
+      runs: number;
+      failures: Array<{ reason: string; count: number; lastMessage: string }>;
+    }>,
+  captureRegression: (sessionId: string) =>
+    ipcRenderer.invoke("forge:capture-regression", { sessionId }) as Promise<{ path: string; added: boolean; task: { name: string } }>,
+  markInboxRead: (payload?: { ids?: string[]; sessionId?: string }) =>
+    ipcRenderer.invoke("forge:inbox-mark-read", payload ?? {}) as Promise<{ ok: true; changed: number }>,
+  steerRun: (payload: { sessionId: string; message: string }) =>
+    ipcRenderer.invoke("forge:steer-run", payload) as Promise<
+      { ok: true; accepted: true } | { ok: true; accepted: false; reason: string }
+    >,
   respondPermission: (payload: {
     id: string;
     approved?: boolean;

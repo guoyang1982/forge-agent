@@ -16,6 +16,17 @@ export function buildCompanyRunMessage(input: {
     connectors?: string[];
   };
   memories?: string[];
+  /** Latest discussion on the work item, oldest first, as "author: text" lines. */
+  discussion?: string[];
+  /** Present when the work item runs inside a configurable flow step. */
+  flowStep?: {
+    name: string;
+    instructions?: string;
+    /** The item came back here after a reject, with the reviewer's reason. */
+    returnedFrom?: { stepName: string; reason?: string };
+    /** Parallel subtasks of this step that have all finished; this run integrates them. */
+    subtasks?: string[];
+  };
 }): string {
   const role = input.talentRole?.trim() || "未绑定人才";
   const capability = input.capability || {};
@@ -58,9 +69,31 @@ export function buildCompanyRunMessage(input: {
   if (memories.length) {
     sections.push("", "## Lessons on this employee", ...memories.map((note) => `- ${note}`));
   }
+  const discussion = (input.discussion || []).filter((line) => line.trim());
+  if (discussion.length) {
+    sections.push("", "## Discussion on this work item (latest)", ...discussion.map((line) => `- ${line}`));
+  }
+  if (input.flowStep) {
+    sections.push("", `## Current flow step: ${input.flowStep.name}`);
+    if (input.flowStep.instructions?.trim()) sections.push(input.flowStep.instructions.trim());
+    if (input.flowStep.returnedFrom) {
+      const { stepName, reason } = input.flowStep.returnedFrom;
+      sections.push(`Returned from ${stepName}${reason ? `: ${reason}` : ""}. Address this before anything else.`);
+    }
+    if (input.flowStep.subtasks?.length) {
+      sections.push(
+        "This step was split into parallel subtasks, now finished:",
+        ...input.flowStep.subtasks.map((line) => `- ${line}`),
+        "Integrate their results, check they fit together against the accepted plan, and fix any gaps.",
+      );
+    }
+    sections.push("Do only this step's part of the work; the next step is handled by someone else.");
+  }
   sections.push(
     "",
-    "Execute the accepted plan in this workspace. Do not expand scope.",
+    input.flowStep
+      ? "Carry out the current flow step against the accepted plan in this workspace. Do not expand scope."
+      : "Execute the accepted plan in this workspace. Do not expand scope.",
     "Writes in this run are auto-applied. Do not wait for REPL y or a click to confirm; continue until the accepted plan is done.",
   );
   if (input.workType === "research") {

@@ -146,6 +146,16 @@ function renderNetworkPermissionBanner() {
         <div class="network-permission-actions">${optionButtons}</div>
       </div>`;
       }
+      if (ev.kind === "automation") {
+        return `<div class="network-permission-card is-command" data-permission-id="${escapeHtml(ev.id)}">
+        <p><strong>安排会话唤醒</strong></p>
+        <div class="network-permission-cmd">${escapeHtml(ev.summary || "")}</div>
+        <div class="network-permission-actions">
+          <button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
+          <button type="button" class="btn primary btn-sm" data-permission-allow="${escapeHtml(ev.id)}">允许</button>
+        </div>
+      </div>`;
+      }
       if (ev.kind === "command") {
         return `<div class="network-permission-card is-command" data-permission-id="${escapeHtml(ev.id)}">
         <p><strong>执行命令</strong></p>
@@ -458,6 +468,8 @@ const state = {
   compactNudgedSessions: new Set(),
   /** sessionId -> [{ projectId, message, attachments }] queued while that session is running. */
   queuedRunsBySession: new Map(),
+  /** sessionId -> { projectId, runtime } for steers, so returned steers queue against the right project. */
+  steerContextBySession: new Map(),
   pendingNewSessionByProject: new Set(),
   clientRuns: new Map(),
   /** sessionId -> ordered structured timeline entries (JSON source of truth). */
@@ -13041,6 +13053,7 @@ function hydratePromptImagesFromMessages(messages) {
 
 async function restoreSessionTimeline(sessionId, switchGen, options = {}) {
   if (state.unreadDoneSessions.delete(sessionId)) renderProjects();
+  markSessionInboxRead(sessionId);
   const timeline = $("timeline");
   void loadTalentRoster();
   // A blank pane means a session switch just cleared it: surface a loading
@@ -13202,7 +13215,7 @@ async function restoreSessionTimeline(sessionId, switchGen, options = {}) {
 
 /** Setup notices are idempotent within one turn and one agent's container. */
 function findRepeatedSetupEvent(container, text, serializedDetail = "") {
-  if (text !== "模型理解" && !/^Skill 目录 \d+ 个|^预加载 Skill: /.test(text)) return null;
+  if (text !== "模型理解" && !/^Skill 目录 \d+ 个|^预加载 Skill: |^上下文：/.test(text)) return null;
   for (const line of Array.from(container?.children || []).reverse()) {
     if (line.classList.contains("user-prompt")) break;
     if (line.textContent === text && (line.dataset.forgeDetail || "") === serializedDetail) {
@@ -13614,7 +13627,7 @@ function setTeamNavExpanded(expanded) {
 
 function setNav(mode) {
   state.activeNav = mode;
-  ["Chat", "Plugins", "Mcp", "Skills", "Hooks", "Channels", "Automations", "Runtimes"].forEach((name) => {
+  ["Chat", "Plugins", "Mcp", "Skills", "Hooks", "Inbox", "Channels", "Automations", "Runtimes"].forEach((name) => {
     const btn = $(`nav${name}Btn`);
     if (btn) btn.classList.toggle("active", mode === name.toLowerCase());
   });
@@ -13659,7 +13672,9 @@ function setNav(mode) {
           ? "MCP"
           : mode === "hooks"
             ? "Hooks"
-            : mode === "channels"
+            : mode === "inbox"
+              ? "收件箱"
+              : mode === "channels"
               ? "渠道"
               : mode === "automations"
                 ? "自动化"
@@ -13967,6 +13982,8 @@ async function loadCursorModelsForActiveProject({ force = false } = {}) {
     state.cursorModes = Array.isArray(probe?.modes) ? probe.modes : [];
     if (Array.isArray(probe?.models) && probe.models.length) {
       state.cursorModels = probe.models;
+    } else if (probe?.status !== "ready") {
+      state.cursorModels = [];
     } else {
       const res = await requireBridge().listCursorModels({ cwd });
       state.cursorModels = Array.isArray(res?.models) ? res.models : [];
@@ -17439,6 +17456,13 @@ function automationTriggerSummary(automation) {
   if (automation?.trigger?.type === "cron") {
     return `Cron ${automation.trigger.cron}`;
   }
+  if (automation?.trigger?.type === "wakeup") {
+    const t = automation.trigger;
+    const first = formatAutomationTimestamp(t.at, automationTimezone(automation));
+    return t.everyMinutes
+      ? `会话唤醒 · ${first} 起每 ${t.everyMinutes} 分钟（${t.fired}/${t.maxFires}）`
+      : `会话唤醒 · ${first}`;
+  }
   return "手动触发";
 }
 
@@ -19496,6 +19520,7 @@ function bindSkillPageUi() {
 
 async function renderResourceView() {
   if (state.activeNav === "talents") return void renderTalentsView();
+  if (state.activeNav === "inbox") return void renderInboxView();
   const cwd = getActiveProject()?.cwd;
   if (!cwd) {
     $("resourceView").innerHTML =
@@ -19524,6 +19549,153 @@ async function renderResourceView() {
   if (state.activeNav === "channels") return void renderChannelsView();
   if (state.activeNav === "automations") return void renderAutomationsView();
   if (state.activeNav === "runtimes") return void renderRuntimesView();
+}
+
+const INBOX_KIND_LABELS = {
+  run_failed: "运行失败",
+  approval_waiting: "等待确认",
+  automation_failed: "自动化失败",
+  wakeup_ran: "唤醒完成",
+};
+
+function setInboxBadge(unread) {
+  const badge = $("inboxBadge");
+  if (!badge) return;
+  badge.textContent = unread > 99 ? "99+" : String(unread);
+  badge.classList.toggle("hidden", !unread);
+}
+
+/** Opening a session is reading it: clear that session's inbox items. */
+function markSessionInboxRead(sessionId) {
+  const bridge = getBridge();
+  if (!sessionId || typeof bridge?.markInboxRead !== "function") return;
+  void bridge
+    .markInboxRead({ sessionId })
+    .then((res) => {
+      if (res?.changed) void refreshInboxBadge();
+    })
+    .catch(() => {});
+}
+
+async function refreshInboxBadge() {
+  const bridge = getBridge();
+  if (typeof bridge?.listInbox !== "function") return;
+  try {
+    const res = await bridge.listInbox({ unreadOnly: true, limit: 1 });
+    setInboxBadge(Number(res?.unread) || 0);
+  } catch {
+    // Daemon offline: keep the last badge.
+  }
+}
+
+const FAILURE_REASON_LABELS = {
+  auth: "鉴权失败",
+  quota: "额度不足",
+  rate_limited: "限流",
+  context_exceeded: "上下文超长",
+  unsupported_input: "输入不支持",
+  model_not_found: "模型不存在",
+  invalid_request: "请求无效",
+  upstream_unavailable: "服务不可用",
+  network: "网络中断",
+  timeout: "超时",
+  empty_response: "空响应",
+  unknown: "未知",
+  unclassified: "未分类",
+};
+
+function renderFailureStatsLine(stats) {
+  if (!stats || !Array.isArray(stats.failures)) return "";
+  const total = stats.failures.reduce((n, f) => n + (Number(f.count) || 0), 0);
+  const parts = stats.failures
+    .slice(0, 5)
+    .map((f) => `${escapeHtml(FAILURE_REASON_LABELS[f.reason] || f.reason)} ${Number(f.count) || 0}`);
+  return `<div class="inbox-stats">近 7 天：完成运行 ${Number(stats.runs) || 0} 次，失败 ${total} 次${parts.length ? `（${parts.join(" · ")}）` : ""}</div>`;
+}
+
+async function renderInboxView() {
+  const root = $("resourceView");
+  if (!root || state.activeNav !== "inbox") return;
+  root.innerHTML = `<div class="event status">正在加载收件箱…</div>`;
+  let res;
+  let stats = null;
+  try {
+    [res, stats] = await Promise.all([
+      requireBridge().listInbox({ limit: 100 }),
+      requireBridge().failureStats?.({ days: 7 }).catch(() => null) ?? null,
+    ]);
+  } catch (e) {
+    root.innerHTML = `<div class="event err">加载收件箱失败: ${escapeHtml(String(e))}</div>`;
+    return;
+  }
+  if (state.activeNav !== "inbox") return;
+  const items = Array.isArray(res?.items) ? res.items : [];
+  setInboxBadge(Number(res?.unread) || 0);
+  const statsLine = renderFailureStatsLine(stats);
+  if (!items.length) {
+    root.innerHTML = `<div class="inbox-page">${statsLine}<div class="inbox-empty">没有需要处理的事项</div></div>`;
+    return;
+  }
+  root.innerHTML = `<div class="inbox-page">
+    ${statsLine}
+    <div class="inbox-toolbar">
+      <span>未读 ${Number(res.unread) || 0}</span>
+      <button type="button" class="btn secondary btn-sm" data-inbox-read-all ${res.unread ? "" : "disabled"}>全部标为已读</button>
+    </div>
+    <ul class="inbox-list">
+      ${items
+        .map((item) => {
+          const label = INBOX_KIND_LABELS[item.kind] || item.kind;
+          const count = item.count > 1 ? ` ×${item.count}` : "";
+          const detail = item.detail ? `<div class="inbox-detail">${escapeHtml(String(item.detail).split("\n")[0])}</div>` : "";
+          return `<li class="inbox-row${item.readAt ? "" : " is-unread"}" data-inbox-id="${escapeHtml(item.id)}" data-inbox-session="${escapeHtml(item.sessionId)}" tabindex="0">
+            <div class="inbox-head">
+              <span class="inbox-kind inbox-kind-${escapeHtml(item.kind)}">${escapeHtml(label)}${count}</span>
+              <span class="inbox-title">${escapeHtml(item.title)}</span>
+              <span class="inbox-time">${escapeHtml(formatAutomationTimestamp(item.updatedAt, automationTimezone(null)))}</span>
+            </div>
+            ${detail}
+            ${item.kind === "run_failed" ? `<button type="button" class="btn secondary btn-sm" data-inbox-capture="${escapeHtml(item.sessionId)}">存为回归用例</button>` : ""}
+          </li>`;
+        })
+        .join("")}
+    </ul>
+  </div>`;
+  root.querySelector("[data-inbox-read-all]")?.addEventListener("click", async () => {
+    try {
+      await requireBridge().markInboxRead({});
+    } finally {
+      void renderInboxView();
+    }
+  });
+  root.querySelectorAll("[data-inbox-capture]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      try {
+        const res = await requireBridge().captureRegression(button.getAttribute("data-inbox-capture"));
+        notifyUser(res?.added ? `已保存回归用例：${res.path}` : "这条失败已经保存过", res?.added ? "done" : "status");
+      } catch (e) {
+        notifyUser(`保存回归用例失败: ${String(e?.message || e)}`, "warn");
+      }
+    });
+  });
+  root.querySelectorAll("[data-inbox-id]").forEach((row) => {
+    const open = async () => {
+      const id = row.getAttribute("data-inbox-id");
+      const sessionId = row.getAttribute("data-inbox-session");
+      try {
+        await requireBridge().markInboxRead({ ids: [id] });
+      } catch {
+        /* still open the session */
+      }
+      void refreshInboxBadge();
+      void openCompanyLinkedSession({ sessionId });
+    };
+    row.addEventListener("click", () => void open());
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") void open();
+    });
+  });
 }
 
 async function renderRuntimesView() {
@@ -20033,6 +20205,9 @@ function bindActions() {
   $("navHooksBtn").addEventListener("click", () => setNav("hooks"));
   $("navChannelsBtn")?.addEventListener("click", () => setNav("channels"));
   $("navAutomationsBtn")?.addEventListener("click", () => setNav("automations"));
+  $("navInboxBtn")?.addEventListener("click", () => setNav("inbox"));
+  void refreshInboxBadge();
+  setInterval(() => void refreshInboxBadge(), 60_000);
   $("navRuntimesBtn")?.addEventListener("click", () => setNav("runtimes"));
 
   $("toggleRightBtn").addEventListener("click", () => {
@@ -20659,6 +20834,21 @@ function bindActions() {
           notifyUser("执行中无法使用斜杠命令，请等待本轮完成", "warn");
           return;
         }
+        // Forge and Codex runs accept text mid-run (steer); other runtimes and attachments queue.
+        if (!attachments.length && typeof requireBridge().steerRun === "function") {
+          const steered = await requireBridge()
+            .steerRun({ sessionId: stopSid, message })
+            .catch(() => null);
+          if (steered?.accepted) {
+            state.steerContextBySession.set(stopSid, {
+              projectId: active?.id || "",
+              runtime: getSelectedRuntimeRequest(),
+            });
+            pushEvent(`↪ 已插话，将在下一步送达：${message}`, "status");
+            $("messageInput").value = "";
+            return;
+          }
+        }
         let queuedRuntime = getSelectedRuntimeRequest();
         if (queuedRuntime?.provider === "codex") {
           await loadCodexModelsForActiveProject({ force: true });
@@ -21119,6 +21309,7 @@ function handleLiveAgentEventBody(ev, opts = {}) {
         ev.kind === "network" ||
         ev.kind === "software" ||
         ev.kind === "command" ||
+        ev.kind === "automation" ||
         ev.kind === "mcp" ||
         ev.kind === "acp" ||
         ev.kind === "codex" ||
@@ -21359,9 +21550,44 @@ function handleLiveAgentEventBody(ev, opts = {}) {
       finishStreamTextSegment();
       return pushEvent(`⚠ ${ev.message}`, "warn");
     }
+    if (ev.type === "context_receipt") {
+      const labels = {
+        agents_md: "项目规则",
+        git_status: "Git",
+        files: "文件",
+        skill_catalog: "Skill 目录",
+        active_skill: "Skill",
+        hooks: "Hooks",
+        memory: "记忆",
+        persona: "人设",
+        history: "历史",
+      };
+      const kChars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+      const parts = (ev.sources || []).map((src) => `${labels[src.kind] || src.kind} ${kChars(src.chars)}`);
+      return pushEvent(`上下文：${parts.join(" · ") || "无"}｜工具 ${ev.toolCount}`, "status");
+    }
+    if (ev.type === "steer_applied") {
+      finishStreamTextSegment();
+      return pushEvent(`↪ 插话已送达 Agent：${ev.message}`, "status");
+    }
+    if (ev.type === "steer_returned") {
+      // Arrived after the run's last check: send as the next turn instead.
+      const sid = ev.sessionId;
+      const ctx = sid ? state.steerContextBySession.get(sid) : undefined;
+      if (sid && ctx?.projectId && Array.isArray(ev.messages)) {
+        for (const message of [...ev.messages].reverse()) {
+          const arr = state.queuedRunsBySession.get(sid) || [];
+          arr.unshift({ projectId: ctx.projectId, message, attachments: [], runtime: ctx.runtime });
+          state.queuedRunsBySession.set(sid, arr);
+        }
+        renderComposerQueue();
+      }
+      return;
+    }
     if (ev.type === "error") {
       finishStreamTextSegment();
       clearNetworkPermissionsForSession(ev.sessionId);
+      void refreshInboxBadge();
       return pushEvent(`✖ ${ev.message}`, "err");
     }
     if (ev.type === "reflection_start" || ev.type === "reflection_verdict") {

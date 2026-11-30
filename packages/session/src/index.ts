@@ -50,6 +50,20 @@ export interface SessionDispatchPlanRecord {
   }>;
 }
 
+export interface FailureStatsEntry {
+  reason: string;
+  count: number;
+  lastAtMs: number;
+  lastMessage: string;
+}
+
+export interface FailureStats {
+  sinceMs: number;
+  /** Finished runs (`done` events) in the window, for a failure rate. */
+  runs: number;
+  failures: FailureStatsEntry[];
+}
+
 export class SessionStore {
   constructor(private readonly db: Database.Database) {}
 
@@ -282,6 +296,45 @@ export class SessionStore {
         emittedAtMs,
       );
     return Number(result.lastInsertRowid);
+  }
+
+  /**
+   * Failure counts by classified reason since `sinceMs`, against the number
+   * of finished runs, across all sessions. Errors recorded before
+   * classification existed count as "unclassified".
+   */
+  failureStats(sinceMs: number): FailureStats {
+    const { runs } = this.db
+      .prepare(
+        `SELECT COUNT(*) AS runs FROM session_events WHERE event_type = 'done' AND emitted_at_ms >= ?`,
+      )
+      .get(sinceMs) as { runs: number };
+    const rows = this.db
+      .prepare(
+        `SELECT payload, emitted_at_ms AS at FROM session_events
+         WHERE event_type = 'error' AND emitted_at_ms >= ? ORDER BY emitted_at_ms DESC LIMIT 5000`,
+      )
+      .all(sinceMs) as Array<{ payload: string; at: number }>;
+    const byReason = new Map<string, FailureStatsEntry>();
+    for (const row of rows) {
+      let reason = "unclassified";
+      let message = "";
+      try {
+        const event = JSON.parse(row.payload) as { reason?: unknown; message?: unknown };
+        if (typeof event.reason === "string" && event.reason) reason = event.reason;
+        if (typeof event.message === "string") message = event.message;
+      } catch {
+        /* malformed payload: count as unclassified */
+      }
+      const entry = byReason.get(reason);
+      if (entry) entry.count += 1;
+      else byReason.set(reason, { reason, count: 1, lastAtMs: row.at, lastMessage: message.slice(0, 300) });
+    }
+    return {
+      sinceMs,
+      runs,
+      failures: [...byReason.values()].sort((a, b) => b.count - a.count),
+    };
   }
 
   listEvents(sessionId: string, limit = 10_000): SessionEventRecord[] {

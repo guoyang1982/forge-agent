@@ -15,6 +15,7 @@ type RpcEvent = Extract<MobileRpcFrameV1, { type: "rpc.event" }>;
 type EventSink = (frame: RpcEvent) => void;
 
 const emptyParams = z.object({}).strict().default({});
+const inboxMarkParams = z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) }).strict();
 /** Keep mobile history payloads small enough for relay + phone memory. */
 const MOBILE_SESSION_EVENT_LIMIT = 400;
 const MOBILE_FIRST_MESSAGE_LIMIT = 50;
@@ -218,6 +219,19 @@ export class MobileRpcRouter {
       throw new MobileRpcRouterError("unauthorized", "device is not authorized");
     }
     switch (frame.method) {
+      case "inbox.list": {
+        emptyParams.parse(frame.params ?? {});
+        return { items: await this.accessibleInboxItems() };
+      }
+      case "inbox.markRead": {
+        const params = inboxMarkParams.parse(frame.params);
+        // Only items this device can see may be marked; the rest are left alone.
+        const visible = new Set((await this.accessibleInboxItems()).map((item) => item.id));
+        const ids = params.ids.filter((id) => visible.has(id));
+        if (!ids.length) return { changed: 0 };
+        const result = await this.options.daemon.request(DAEMON_METHODS.MARK_INBOX_READ, { ids });
+        return { changed: typeof (result as { changed?: unknown })?.changed === "number" ? (result as { changed: number }).changed : 0 };
+      }
       case "status.get": {
         emptyParams.parse(frame.params ?? {});
         const status = await this.options.daemon.request(DAEMON_METHODS.STATUS, {});
@@ -445,6 +459,44 @@ export class MobileRpcRouter {
   }
 
   /** Desktop ui.projects is the live grant source for paired phones. */
+  /** Unread inbox items whose session belongs to a project shared with mobile. */
+  private async accessibleInboxItems(): Promise<Array<{
+    id: string;
+    sessionId: string;
+    kind: string;
+    title: string;
+    detail?: string;
+    count: number;
+    updatedAt: string;
+    cwd: string;
+  }>> {
+    const [inbox, sessions, grants] = await Promise.all([
+      this.options.daemon.request(DAEMON_METHODS.LIST_INBOX, { unreadOnly: true, limit: 100 }),
+      this.options.daemon.request(DAEMON_METHODS.LIST_SESSIONS, { limit: 500 }),
+      this.loadProjectGrants(),
+    ]);
+    const cwdBySession = new Map(sessionItems(sessions).map((session) => [session.id, session.cwd]));
+    const items = objectArray(inbox, "items");
+    const out = [];
+    for (const item of items) {
+      const sessionId = stringField(item, "sessionId");
+      const cwd = cwdBySession.get(sessionId);
+      if (!cwd || !this.canAccessCwd(grants, cwd)) continue;
+      const detail = stringField(item, "detail");
+      out.push({
+        id: stringField(item, "id"),
+        sessionId,
+        kind: stringField(item, "kind"),
+        title: stringField(item, "title").slice(0, 200),
+        ...(detail ? { detail: detail.slice(0, 300) } : {}),
+        count: typeof item.count === "number" ? item.count : 1,
+        updatedAt: stringField(item, "updatedAt"),
+        cwd,
+      });
+    }
+    return out;
+  }
+
   private async loadProjectGrants(): Promise<string[]> {
     const registered = await this.options.daemon.request(DAEMON_METHODS.LIST_PROJECTS, {});
     const paths = objectArray(registered, "projects")

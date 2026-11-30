@@ -1,8 +1,11 @@
-import { DAEMON_METHODS } from "@forge/protocol";
+import { DAEMON_METHODS, rpcFault } from "@forge/protocol";
+import { RpcFaultError } from "../host/router.js";
 import type { DaemonModule } from "../host/types.js";
 import { listCodexModels } from "../services/codex-runtime.js";
 import { listCursorModels, probeCursorRuntime } from "../services/cursor-runtime.js";
 import { handlePermissionResponse } from "../services/network-confirm.js";
+import { steerExternalRun } from "../services/external-steer.js";
+import { captureSessionRegression } from "../services/regression-capture.js";
 import {
   closeAcpSession,
   listRuntimes,
@@ -28,6 +31,44 @@ export function createRuntimeModule(): DaemonModule<ForgeDaemonContext> {
         const request = params as { sessionId?: string } | undefined;
         return context.firstPartyRuns.cancel(request?.sessionId);
       });
+      router.registerProduct(DAEMON_METHODS.FAILURE_STATS, async (params) => {
+        const request = isObject(params) ? params as { days?: unknown } : {};
+        const days = typeof request.days === "number" && request.days > 0 ? Math.min(request.days, 90) : 7;
+        return context.sessions.failureStats(Date.now() - days * 86_400_000);
+      });
+      router.registerProduct(DAEMON_METHODS.CAPTURE_REGRESSION, async (params) => {
+        const request = isObject(params) ? params as { sessionId?: unknown } : {};
+        const sessionId = String(request.sessionId ?? "");
+        if (!sessionId) throw new Error("sessionId required");
+        return captureSessionRegression(context.sessions, sessionId);
+      });
+      router.registerProduct(DAEMON_METHODS.LIST_INBOX, async (params) => {
+        const request = isObject(params) ? params as { unreadOnly?: unknown; limit?: unknown } : {};
+        return context.inbox.list({
+          unreadOnly: request.unreadOnly === true,
+          limit: typeof request.limit === "number" ? request.limit : undefined,
+        });
+      });
+      router.registerProduct(DAEMON_METHODS.MARK_INBOX_READ, async (params) => {
+        const request = isObject(params) ? params as { ids?: unknown; sessionId?: unknown } : {};
+        const ids = Array.isArray(request.ids) ? request.ids.map(String).slice(0, 200) : undefined;
+        const sessionId = typeof request.sessionId === "string" ? request.sessionId : undefined;
+        return { ok: true as const, changed: context.inbox.markRead({ ids, sessionId }) };
+      });
+      router.registerProduct(DAEMON_METHODS.STEER_RUN, async (params) => {
+        const request = isObject(params) ? params as { sessionId?: unknown; message?: unknown } : {};
+        const sessionId = String(request.sessionId ?? "");
+        if (!sessionId) throw new Error("sessionId required");
+        const message = String(request.message ?? "");
+        const result = context.cancelService.steer(sessionId, message);
+        if (!result.accepted && result.reason === "unsupported_runtime") {
+          const trimmed = message.trim();
+          if (trimmed.length <= 8_000 && (await steerExternalRun(sessionId, trimmed))) {
+            return { ok: true as const, accepted: true as const };
+          }
+        }
+        return result;
+      });
       router.registerProduct(DAEMON_METHODS.PERMISSION_RESPONSE, async (params) =>
         handlePermissionResponse(params));
       router.registerProduct(DAEMON_METHODS.RUN, async (params, rpc) =>
@@ -35,7 +76,11 @@ export function createRuntimeModule(): DaemonModule<ForgeDaemonContext> {
       router.registerProduct(DAEMON_METHODS.LIST_CODEX_MODELS, async (params) =>
         listCodexModels(cwdFromParams(params)));
       router.registerProduct(DAEMON_METHODS.LIST_CURSOR_MODELS, async (params) =>
-        listCursorModels(cwdFromParams(params)));
+        listCursorModels(cwdFromParams(params)).catch((cause: unknown) => {
+          // CLI failures (e.g. auth) are user-actionable; don't let the router mask them.
+          const message = cause instanceof Error ? cause.message : String(cause);
+          throw new RpcFaultError(rpcFault("VALIDATION_FAILED", message.slice(0, 500)));
+        }));
       router.registerProduct(DAEMON_METHODS.PROBE_CURSOR_RUNTIME, async (params) =>
         probeCursorRuntime(cwdFromParams(params)));
       router.registerProduct(DAEMON_METHODS.LIST_RUNTIMES, async (params) =>

@@ -10604,3 +10604,123 @@ textarea {
   font-size: 12px;
   color: var(--sub);
 }
+
+/* Inbox */
+.side-nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+.inbox-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: var(--chat-column-max);
+}
+
+.inbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--sub);
+  font-size: var(--text-caption);
+}
+
+.inbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inbox-row {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  cursor: pointer;
+  color: var(--sub);
+}
+
+.inbox-row:hover,
+.inbox-row:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+
+.inbox-row.is-unread {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.inbox-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inbox-kind {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.inbox-kind-run_failed,
+.inbox-kind-automation_failed {
+  color: var(--danger);
+}
+
+.inbox-kind-approval_waiting {
+  color: var(--warn);
+}
+
+.inbox-kind-wakeup_ran {
+  color: var(--ok);
+}
+
+.inbox-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-time {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  color: var(--sub-dim);
+}
+
+.inbox-detail {
+  margin-top: 4px;
+  font-size: var(--text-caption);
+  color: var(--sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-empty {
+  color: var(--sub);
+  padding: 24px 0;
+}
+
+.inbox-stats {
+  font-size: var(--text-caption);
+  color: var(--sub);
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}

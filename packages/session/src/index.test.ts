@@ -15,6 +15,27 @@ function openMigratedSessionStore(
 }
 
 describe("SessionStore", () => {
+  it("counts failures by classified reason within the window", () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-session-stats-"));
+    const store = openMigratedSessionStore(join(root, "data.db"), join(process.cwd(), "../../migrations"));
+    const id = store.createSession("/tmp/work");
+    const now = Date.now();
+    store.appendEvent(id, 0, { type: "done", sessionId: id, finalText: "" } as never, now);
+    store.appendEvent(id, 0, { type: "done", sessionId: id, finalText: "" } as never, now);
+    store.appendEvent(id, 0, { type: "error", message: "429", reason: "rate_limited" }, now);
+    store.appendEvent(id, 0, { type: "error", message: "429 again", reason: "rate_limited" }, now + 1);
+    store.appendEvent(id, 0, { type: "error", message: "old style" }, now);
+    store.appendEvent(id, 0, { type: "error", message: "too old", reason: "auth" }, now - 10 * 86_400_000);
+
+    const stats = store.failureStats(now - 86_400_000);
+    expect(stats.runs).toBe(2);
+    expect(stats.failures).toEqual([
+      expect.objectContaining({ reason: "rate_limited", count: 2, lastMessage: "429 again" }),
+      expect.objectContaining({ reason: "unclassified", count: 1 }),
+    ]);
+    store.close();
+  });
+
   it("uses the supplied database without applying migrations", () => {
     const db = new Database(":memory:");
     db.exec(`

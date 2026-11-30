@@ -199,6 +199,8 @@ export interface RuntimeProviderSummary {
   status: RuntimeStatus;
   message?: string;
   binaryPath?: string;
+  /** CLI version reported by `--version`, when the runtime is a local binary. */
+  version?: string;
   modes?: RuntimeModeSummary[];
   models?: RuntimeModelSummary[];
 }
@@ -1011,6 +1013,47 @@ export type ThinkingDisplayMode = "collapse" | "stream" | "hidden";
 export type ProgressDisplayMode = "compact" | "verbose";
 export type ThemeDisplayMode = "system" | "dark" | "light";
 
+/** What needs the user's attention; one unread row per (session, kind), counted. */
+export type InboxItemKind = "run_failed" | "approval_waiting" | "automation_failed" | "wakeup_ran";
+
+export interface InboxItem {
+  id: string;
+  sessionId: string;
+  kind: InboxItemKind;
+  title: string;
+  detail?: string;
+  /** How many events were folded into this row while it stayed unread. */
+  count: number;
+  createdAt: string;
+  updatedAt: string;
+  readAt?: string;
+}
+
+export interface ListInboxResult {
+  items: InboxItem[];
+  unread: number;
+}
+
+export type ContextSourceKind =
+  | "agents_md"
+  | "git_status"
+  | "files"
+  | "skill_catalog"
+  | "active_skill"
+  | "hooks"
+  | "memory"
+  | "persona"
+  | "history";
+
+export interface ContextReceiptSource {
+  kind: ContextSourceKind;
+  /** Skill id, hook source, etc. when the kind alone is ambiguous. */
+  label?: string;
+  chars: number;
+  /** First 12 hex chars of the content's SHA-256. */
+  sha256: string;
+}
+
 export type AgentEvent =
   | {
       type: "session_start";
@@ -1253,7 +1296,28 @@ export type AgentEvent =
       chars: number;
     }
   | { type: "warning"; sessionId?: string; message: string; talent?: TalentEventInfo }
-  | { type: "error"; sessionId?: string; message: string }
+  | {
+      type: "error";
+      sessionId?: string;
+      message: string;
+      /** Canonical failure reason from `@forge/llm` classifyLlmFailure / classifyRuntimeErrorText. */
+      reason?: string;
+      /** Transient failure: resending the same request may succeed. */
+      retryable?: boolean;
+    }
+  /** Which context sources this run handed the model (sizes and hashes only). */
+  | {
+      type: "context_receipt";
+      sessionId?: string;
+      schemaVersion: 1;
+      sources: ContextReceiptSource[];
+      systemPromptChars: number;
+      toolCount: number;
+    }
+  /** A message the user sent mid-run was injected into the current run. */
+  | { type: "steer_applied"; sessionId?: string; message: string }
+  /** Mid-run messages that arrived after the run's last check; the client should send them as the next turn. */
+  | { type: "steer_returned"; sessionId?: string; messages: string[] }
   | { type: "reflection_start"; sessionId?: string; round: number; talent?: TalentEventInfo }
   | {
       type: "reflection_verdict";
@@ -1272,6 +1336,8 @@ export type AgentEvent =
       kind:
         | "network"
         | "command"
+        /** Agent asked to schedule a session wake-up (one-shot automation). */
+        | "automation"
         | "software"
         | "mcp"
         | "acp"
@@ -1526,6 +1592,13 @@ export interface ForgeConfig {
   };
   /** Generic reflection gate run before delivering a final answer. Default off. */
   reflection?: ReflectionConfig;
+  dispatch?: {
+    /**
+     * Let the team lead re-plan remaining waves after each wave finishes
+     * (one extra model call per wave boundary). Default on.
+     */
+    waveCheckpoint?: boolean;
+  };
 }
 
 export const DEFAULT_CONFIG: ForgeConfig = {
@@ -1561,6 +1634,11 @@ export const DAEMON_METHODS = {
   LIST_WARM_ACP_SESSIONS: "runtime.list_warm_acp_sessions",
   PREWARM_ACP_SESSION: "runtime.prewarm_acp_session",
   CANCEL_RUN: "cancel_run",
+  STEER_RUN: "steer_run",
+  LIST_INBOX: "inbox.list",
+  FAILURE_STATS: "stats.failures",
+  CAPTURE_REGRESSION: "stats.captureRegression",
+  MARK_INBOX_READ: "inbox.mark_read",
   APPLY_PATCH: "apply_patch",
   RESTORE_CHECKPOINT: "restore_checkpoint",
   PLAN: "plan",

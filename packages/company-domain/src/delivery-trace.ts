@@ -40,7 +40,8 @@ export function buildDeliveryTrace(
       FROM company_run_links AS link
       LEFT JOIN core_runs AS run ON run.id = link.run_id
       WHERE link.work_item_id = ? AND TRIM(link.run_id) <> ''
-      ORDER BY link.created_at, link.id`,
+      -- Ids are random; insertion order breaks timestamp ties.
+      ORDER BY link.created_at, link.rowid`,
     )
     .all(workItemId) as Array<{
     runId: string;

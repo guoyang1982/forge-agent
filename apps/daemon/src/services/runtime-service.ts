@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import type {
   RuntimeListResult,
   RuntimeModelSummary,
@@ -23,27 +22,25 @@ import {
   resolveCodexBinary,
 } from "./codex-runtime.js";
 import { listCursorModes, prewarmCursorAcp, probeCursorRuntime } from "./cursor-runtime.js";
-
-function commandExists(name: string): boolean {
-  const probe = spawnSync(name, ["--version"], { stdio: "ignore" });
-  return !probe.error;
-}
+import { resolveCli } from "./cli-binary.js";
 
 function summarizeBinaryProvider(options: {
   id: string;
   label: string;
   kind: RuntimeProviderSummary["kind"];
-  binaryCandidates: string[];
+  binary: string;
+  envVar: string;
   readyMessage: string;
 }): RuntimeProviderSummary {
-  const found = options.binaryCandidates.find((name) => commandExists(name));
+  // Re-probe on every listing so an install or upgrade shows up without a daemon restart.
+  const found = resolveCli(options.binary, { envVar: options.envVar, refresh: true });
   if (!found) {
     return {
       id: options.id,
       label: options.label,
       kind: options.kind,
       status: "binary_missing",
-      message: `未找到 ${options.binaryCandidates[0]} CLI`,
+      message: `未找到 ${options.binary} CLI（可设置 ${options.envVar} 指定路径）`,
     };
   }
   return {
@@ -51,8 +48,9 @@ function summarizeBinaryProvider(options: {
     label: options.label,
     kind: options.kind,
     status: "ready",
-    message: options.readyMessage,
-    binaryPath: found,
+    message: found.version ? `${options.readyMessage}（v${found.version}）` : options.readyMessage,
+    binaryPath: found.path,
+    ...(found.version ? { version: found.version } : {}),
   };
 }
 
@@ -119,7 +117,8 @@ export async function listRuntimes(cwd: string): Promise<RuntimeListResult> {
     id: "claude-code",
     label: "Claude Code",
     kind: "cli",
-    binaryCandidates: ["claude"],
+    binary: "claude",
+    envVar: "FORGE_CLAUDE_PATH",
     readyMessage: "Claude Code CLI 可用",
   });
   if (claude.status === "ready") {

@@ -1,4 +1,4 @@
-import type { AutomationRunRecord, AutomationRunTrigger } from "@forge/protocol";
+import type { AutomationRecord, AutomationRunRecord, AutomationRunTrigger } from "@forge/protocol";
 import {
   AutomationScheduler,
   TriggerScheduleClaimStore,
@@ -23,13 +23,18 @@ export class AutomationSchedulerHost {
         opts?: { occurrenceRef?: string },
       ) => Promise<AutomationRunRecord>;
       claimStore?: ScheduledRunClaimStore;
+      /**
+       * Return a delay in ms to postpone this occurrence instead of firing it now.
+       * Starting a run on a session aborts the run already active there.
+       */
+      deferMs?: (automation: AutomationRecord) => number | null;
     },
   ) {
     this.claimStore =
       deps.claimStore ?? new TriggerScheduleClaimStore(new TriggerStore(deps.db));
     this.scheduler = new AutomationScheduler({
       listJobs: async () =>
-        this.deps.store.listEnabledCron().map((a) => ({
+        this.deps.store.listEnabledScheduled().map((a) => ({
           id: a.id,
           nextRunAt: a.nextRunAt,
         })),
@@ -41,7 +46,7 @@ export class AutomationSchedulerHost {
 
   async start(): Promise<void> {
     await processScheduledAutomationCatchUp(
-      this.deps.store.listEnabledCron(),
+      this.deps.store.listEnabledScheduled(),
       this.claimStore,
       async (id, occurrenceAt) => {
         const result = await this.deps.executeAutomation(id, "schedule", {
@@ -64,6 +69,12 @@ export class AutomationSchedulerHost {
   private async executeScheduled(id: string): Promise<void> {
     const auto = this.deps.store.get(id);
     if (!auto?.nextRunAt) {
+      return;
+    }
+    const defer = this.deps.deferMs?.(auto);
+    if (defer && defer > 0) {
+      this.deps.store.setNextRunAt(id, new Date(Date.now() + defer).toISOString());
+      await this.scheduler.reschedule(id);
       return;
     }
     if (!this.claimStore.tryClaim(id, auto.nextRunAt)) {

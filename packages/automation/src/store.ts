@@ -59,6 +59,9 @@ export interface FinishRunPatch {
 
 interface AutomationRow {
   id: string;
+  wake_every_minutes?: number | null;
+  wake_max_fires?: number | null;
+  wake_fired?: number | null;
   name: string;
   description: string | null;
   enabled: number;
@@ -97,11 +100,57 @@ interface AutomationRunRow {
   trigger_ref?: string | null;
 }
 
+/** For `wakeup` triggers the first fire time is stored in `cron_expr` and the repeat state in `wake_*`. */
+function rowToTrigger(row: AutomationRow): AutomationRecord["trigger"] {
+  if (row.trigger_type === "cron" && row.cron_expr && row.timezone) {
+    return { type: "cron", cron: row.cron_expr, timezone: row.timezone };
+  }
+  if (row.trigger_type === "wakeup" && row.cron_expr) {
+    return {
+      type: "wakeup",
+      at: row.cron_expr,
+      ...(row.wake_every_minutes ? { everyMinutes: row.wake_every_minutes } : {}),
+      maxFires: row.wake_max_fires ?? 1,
+      fired: row.wake_fired ?? 0,
+    };
+  }
+  return { type: "manual" };
+}
+
+function wakeupNextRun(
+  trigger: Extract<AutomationRecord["trigger"], { type: "wakeup" }>,
+  from: Date,
+): string | null {
+  if (trigger.fired >= trigger.maxFires) return null;
+  if (trigger.fired === 0) return trigger.at;
+  if (!trigger.everyMinutes) return null;
+  return new Date(from.getTime() + trigger.everyMinutes * 60_000).toISOString();
+}
+
+function triggerColumns(trigger: AutomationRecord["trigger"]): {
+  cronExpr: string | null;
+  timezone: string | null;
+} {
+  if (trigger.type === "cron") return { cronExpr: trigger.cron, timezone: trigger.timezone };
+  if (trigger.type === "wakeup") return { cronExpr: trigger.at, timezone: null };
+  return { cronExpr: null, timezone: null };
+}
+
+function scheduledNextRun(
+  trigger: AutomationRecord["trigger"],
+  enabled: boolean,
+  lastRunAt?: string,
+): string | null {
+  if (!enabled) return null;
+  if (trigger.type === "cron") return computeNextRun(trigger.cron, trigger.timezone);
+  if (trigger.type === "wakeup") {
+    return wakeupNextRun(trigger, lastRunAt ? new Date(lastRunAt) : new Date());
+  }
+  return null;
+}
+
 function rowToRecord(row: AutomationRow): AutomationRecord {
-  const trigger: AutomationRecord["trigger"] =
-    row.trigger_type === "cron" && row.cron_expr && row.timezone
-      ? { type: "cron", cron: row.cron_expr, timezone: row.timezone }
-      : { type: "manual" };
+  const trigger = rowToTrigger(row);
   const notifyChannelKind =
     row.notify_channel_kind === "ilink" ||
     row.notify_channel_kind === "feishu" ||
@@ -181,7 +230,50 @@ export class AutomationStore {
   constructor(private readonly db: Database.Database) {
     this.ensureNotifyColumns();
     this.ensureRuntimeColumn();
+    this.ensureWakeupColumns();
     this.ensureDurableRunColumns();
+  }
+
+  private ensureWakeupColumns(): void {
+    const rows = this.db.prepare("PRAGMA table_info(automations)").all() as Array<{
+      name: string;
+    }>;
+    const names = new Set(rows.map((row) => row.name));
+    if (!names.has("wake_every_minutes")) {
+      this.db.exec("ALTER TABLE automations ADD COLUMN wake_every_minutes INTEGER");
+    }
+    if (!names.has("wake_max_fires")) {
+      this.db.exec("ALTER TABLE automations ADD COLUMN wake_max_fires INTEGER");
+    }
+    if (!names.has("wake_fired")) {
+      this.db.exec("ALTER TABLE automations ADD COLUMN wake_fired INTEGER NOT NULL DEFAULT 0");
+    }
+  }
+
+  private writeWakeupColumns(id: string, trigger: AutomationRecord["trigger"]): void {
+    const wake = trigger.type === "wakeup" ? trigger : null;
+    this.db
+      .prepare(
+        "UPDATE automations SET wake_every_minutes = ?, wake_max_fires = ?, wake_fired = ? WHERE id = ?",
+      )
+      .run(wake?.everyMinutes ?? null, wake?.maxFires ?? null, wake?.fired ?? 0, id);
+  }
+
+  /**
+   * Count one fire of a wake-up and schedule the next repeat, or disable it
+   * once `maxFires` is reached.
+   */
+  recordWakeupFire(id: string, now = new Date()): AutomationRecord | null {
+    const existing = this.get(id);
+    if (!existing || existing.trigger.type !== "wakeup") return existing;
+    const trigger = { ...existing.trigger, fired: existing.trigger.fired + 1 };
+    const next = wakeupNextRun(trigger, now);
+    this.db
+      .prepare(
+        "UPDATE automations SET wake_fired = ?, next_run_at = ?, enabled = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(trigger.fired, next, next ? 1 : 0, now.toISOString(), id);
+    return this.get(id);
   }
 
   private ensureRuntimeColumn(): void {
@@ -242,12 +334,8 @@ export class AutomationStore {
     const now = new Date().toISOString();
     const enabled = data.enabled ?? false;
     const triggerType = data.trigger.type;
-    const cronExpr = data.trigger.type === "cron" ? data.trigger.cron : null;
-    const timezone = data.trigger.type === "cron" ? data.trigger.timezone : null;
-    const nextRunAt =
-      enabled && data.trigger.type === "cron"
-        ? computeNextRun(data.trigger.cron, data.trigger.timezone)
-        : null;
+    const { cronExpr, timezone } = triggerColumns(data.trigger);
+    const nextRunAt = scheduledNextRun(data.trigger, enabled);
 
     this.db
       .prepare(
@@ -282,6 +370,7 @@ export class AutomationStore {
         data.notify?.channelId ?? null,
         data.notify?.threadKey ?? null,
       );
+    this.writeWakeupColumns(id, data.trigger);
 
     return this.get(id)!;
   }
@@ -329,16 +418,8 @@ export class AutomationStore {
     const notify = patch.notify !== undefined ? patch.notify : existing.notify;
     const now = new Date().toISOString();
 
-    let nextRunAt = existing.nextRunAt ?? null;
-    if (trigger.type === "cron") {
-      if (enabled) {
-        nextRunAt = computeNextRun(trigger.cron, trigger.timezone);
-      } else {
-        nextRunAt = null;
-      }
-    } else {
-      nextRunAt = null;
-    }
+    const nextRunAt = scheduledNextRun(trigger, enabled, existing.lastRunAt);
+    const columns = triggerColumns(trigger);
 
     this.db
       .prepare(
@@ -356,8 +437,8 @@ export class AutomationStore {
         enabled ? 1 : 0,
         cwd,
         trigger.type,
-        trigger.type === "cron" ? trigger.cron : null,
-        trigger.type === "cron" ? trigger.timezone : null,
+        columns.cronExpr,
+        columns.timezone,
         prompt,
         model ?? null,
         runtime ?? null,
@@ -372,6 +453,7 @@ export class AutomationStore {
         notify?.threadKey ?? null,
         id,
       );
+    if (patch.trigger) this.writeWakeupColumns(id, trigger);
 
     return this.get(id);
   }
@@ -514,11 +596,12 @@ export class AutomationStore {
     return row !== undefined;
   }
 
-  listEnabledCron(): AutomationRecord[] {
+  /** Enabled automations the scheduler owns: recurring cron and pending one-shot wake-ups. */
+  listEnabledScheduled(): AutomationRecord[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM automations
-         WHERE enabled = 1 AND trigger_type = 'cron'
+         WHERE enabled = 1 AND trigger_type IN ('cron', 'wakeup')
          ORDER BY next_run_at ASC`,
       )
       .all() as AutomationRow[];

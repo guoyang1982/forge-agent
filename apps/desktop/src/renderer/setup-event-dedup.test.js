@@ -32,6 +32,14 @@ describe("setup event replay deduplication", () => {
     expect(root.children).toHaveLength(1);
     expect(records).toHaveLength(1);
   });
+  it("records a repeated context receipt once", () => {
+    const { push, container } = fixture();
+    const root = container();
+    const text = "上下文：项目规则 8.0k · Git 7 · 文件 58｜工具 165";
+    push(root, text, "status");
+    push(root, text, "status");
+    expect(root.children).toHaveLength(1);
+  });
   it("deduplicates model understanding by detail, not just its common heading", () => {
     const { push, container } = fixture();
     const root = container();

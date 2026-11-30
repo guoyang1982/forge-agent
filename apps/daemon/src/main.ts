@@ -51,7 +51,7 @@ import {
 } from "./runtime.js";
 import { DaemonHost } from "./host/daemon-host.js";
 import { createDaemonModules } from "./modules/index.js";
-import { previewCompanyApprovalForRun } from "./modules/company-module.js";
+import { notifyCompanyLifecycleRunTerminal, previewCompanyApprovalForRun } from "./modules/company-module.js";
 import type { ForgeDaemonContext } from "./modules/context.js";
 import {
   executeAutomation,
@@ -59,6 +59,8 @@ import {
 } from "./services/automation-service.js";
 import { AutomationSchedulerHost } from "./services/automation-scheduler-host.js";
 import { CancelService } from "./services/cancel-service.js";
+import { cancelSessionWakeups, createSessionWakeup } from "./services/session-wakeup.js";
+import { InboxStore } from "./services/inbox-service.js";
 import { ChannelGatewayHost } from "./services/channel-gateway-host.js";
 import { releaseAllAcpSessions } from "./services/runtime-service.js";
 import { runSessionEndHooksOnShutdown } from "./services/session-end-service.js";
@@ -84,6 +86,7 @@ const dbPath = join(bootConfig.daemon.dataDir, "data.db");
 const forgeStore = ForgeStore.open({ dbPath, migrationsDir, owner: "daemon" });
 const sessions = new SessionStore(forgeStore.db);
 const automationStore = new AutomationStore(forgeStore.db);
+const inbox = new InboxStore(forgeStore.db);
 const channelStore = new ChannelStore(forgeStore.db);
 const cancelService = new CancelService();
 const pidFile = join(bootConfig.daemon.dataDir, "daemon.pid");
@@ -346,6 +349,12 @@ const productionExecution = createProductionExecutionComposition({
         `[forge:company] applyCompanyRunTerminalEvent failed eventId=${event.eventId} runId=${event.runId}: ${message}`,
       );
     }
+    if (event.runId && (event.type === "run.succeeded" || event.type === "run.failed" || event.type === "run.cancelled")) {
+      void notifyCompanyLifecycleRunTerminal(event.runId, event.type === "run.succeeded" ? "succeeded" : "failed").catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[forge:company] lifecycle run hook failed runId=${event.runId}: ${message}`);
+      });
+    }
     if (event.type === "run.succeeded" && event.runId) {
       void previewCompanyApprovalForRun(
         { store: forgeStore, company, dataDir: bootConfig.daemon.dataDir },
@@ -375,7 +384,20 @@ const productionExecution = createProductionExecutionComposition({
         executeForgeRun(
           request,
           emit,
-          { sessions, getRuntime, cancelService },
+          {
+            sessions,
+            getRuntime,
+            cancelService,
+            inbox,
+            scheduleWakeup: (wakeup) =>
+              createSessionWakeup(wakeup, {
+                store: automationStore,
+                scheduler: () => schedulerHost,
+                governance: automationGovernance,
+              }),
+            cancelWakeups: (input) =>
+              cancelSessionWakeups(input, { store: automationStore, scheduler: () => schedulerHost }),
+          },
           runtimePolicy,
           signal,
         ),
@@ -401,12 +423,19 @@ const {
 schedulerHost = new AutomationSchedulerHost({
   store: automationStore,
   db: forgeStore.db,
+  deferMs: (automation) =>
+    automation.sessionMode === "resume" &&
+    automation.resumeSessionId &&
+    cancelService.hasActiveRunForSession(automation.resumeSessionId)
+      ? 120_000
+      : null,
   executeAutomation: (id, trigger, opts) =>
     executeAutomation(id, trigger, {
       store: automationStore,
       sessions,
       scheduler: schedulerHost,
       channelStore,
+      inbox,
       cfg: loadConfig(),
       durable: {
         db: forgeStore.db,
@@ -455,6 +484,7 @@ const context: ForgeDaemonContext = {
   monorepoRoot,
   sessions,
   automationStore,
+  inbox,
   channelStore,
   cancelService,
   firstPartyRuns,

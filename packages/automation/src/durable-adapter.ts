@@ -158,7 +158,7 @@ export async function processScheduledAutomationCatchUp(
 ): Promise<void> {
   claimStore.recoverIncomplete();
   for (const auto of automations) {
-    if (auto.trigger.type !== "cron" || !auto.nextRunAt) {
+    if ((auto.trigger.type !== "cron" && auto.trigger.type !== "wakeup") || !auto.nextRunAt) {
       continue;
     }
     if (!shouldCatchUpMissedRun(auto.nextRunAt, auto.lastRunAt, now)) {

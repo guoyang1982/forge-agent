@@ -11,7 +11,11 @@ import type {
   RuntimeModelListResult,
   RuntimeModelSummary,
 } from "@forge/protocol";
+import { classifyRuntimeErrorText } from "@forge/llm";
 import { expandRunPromptText } from "./acp-prompt.js";
+import { withFailureHint } from "./failure-hint.js";
+import { cliSearchDirs } from "./cli-binary.js";
+import { registerExternalSteer } from "./external-steer.js";
 import { CliPrewarmPool, type WarmCliProcess } from "./cli-prewarm-pool.js";
 import {
   buildCodexApprovalSummary,
@@ -553,12 +557,16 @@ export function compareCodexVersions(left: string, right: string): number {
   return 0;
 }
 
-export function codexBinaryCandidates(home = homedir()): string[] {
+export function codexBinaryCandidates(home = homedir(), env = process.env): string[] {
+  const override = env.FORGE_CODEX_PATH?.trim();
+  if (override) return [override];
   return [
     join("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
     join(home, "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
     join(home, ".codex/plugins/.plugin-appserver/codex-cli/bin/codex"),
     "codex",
+    // GUI-launched daemons often lack the login shell's PATH.
+    ...cliSearchDirs(home).map((dir) => join(dir, "codex")),
   ];
 }
 
@@ -599,6 +607,11 @@ export function resolveCodexBinary(options?: { refresh?: boolean }): string | nu
   return picked;
 }
 
+/** A failed spawn means the cached binary moved or vanished; search again next time. */
+function invalidateCodexBinary(): void {
+  resolvedCodexBinary = undefined;
+}
+
 function codexCommand(): string {
   return resolveCodexBinary() ?? "codex";
 }
@@ -623,6 +636,7 @@ async function withCodexRpc<T>(
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  child.once("error", invalidateCodexBinary);
   const rpc = new CodexJsonRpcClient(child);
   child.stderr.on("data", (chunk: Buffer) => {
     const text = chunk.toString("utf8").trim();
@@ -794,10 +808,14 @@ function mapCodexNotification(
 
   if (message.method === "error") {
     const params = isRecord(message.params) ? message.params : {};
+    const text = `Codex: ${JSON.stringify(params.error ?? params)}`;
+    const failure = classifyRuntimeErrorText(text);
     emit({
       type: "error",
       sessionId,
-      message: `Codex: ${JSON.stringify(params.error ?? params)}`,
+      message: withFailureHint(text, failure.hint),
+      reason: failure.reason,
+      retryable: failure.retryable,
     });
     return;
   }
@@ -982,6 +1000,7 @@ async function openCodexAppServer(cwd: string): Promise<CodexAppServerHandle> {
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   }) as ChildProcessWithoutNullStreams;
+  child.once("error", invalidateCodexBinary);
   const rpc = new CodexJsonRpcClient(child);
   child.stderr.on("data", (chunk: Buffer) => {
     const text = chunk.toString("utf8").trim();
@@ -1165,6 +1184,7 @@ async function runCodexTurn(options: CodexRuntimeOptions): Promise<RunResult> {
   };
   let turnFinished: () => void = () => {};
   let turnFailed: (error: Error) => void = () => {};
+  let unregisterSteer: (() => void) | undefined;
 
   try {
     let turnArmed = false;
@@ -1227,9 +1247,22 @@ async function runCodexTurn(options: CodexRuntimeOptions): Promise<RunResult> {
       acquired.handle.threadId = threadId;
     }
     emitStatus(options.emit, options.sessionId, "Codex turn 启动中…");
-    await rpc.request("turn/start", buildTurnStartParams(resolvedOptions, threadId));
+    const started = await rpc.request("turn/start", buildTurnStartParams(resolvedOptions, threadId));
     // Arm even if turn/started notification is skipped/reordered.
     turnArmed = true;
+    const turnId = isRecord(started) ? readString(started.turn, ["id"]) : null;
+    const steerThreadId = threadId;
+    unregisterSteer = turnId
+      ? registerExternalSteer(options.sessionId, async (message) => {
+          await rpc.request("turn/steer", {
+            threadId: steerThreadId,
+            expectedTurnId: turnId,
+            input: [toCodexTextInput(message)],
+          });
+          options.emit({ type: "steer_applied", sessionId: options.sessionId, message });
+          return true;
+        })
+      : undefined;
     await completion;
     emitStatus(options.emit, options.sessionId, "Codex turn 完成");
     const answer = String(finalText.value || streamAcc.value || "").trim();
@@ -1239,6 +1272,7 @@ async function runCodexTurn(options: CodexRuntimeOptions): Promise<RunResult> {
     }
     return { sessionId: options.sessionId, finalText: answer };
   } finally {
+    unregisterSteer?.();
     options.signal?.removeEventListener("abort", abort);
     stopServerRequests();
     stopTurnNotifications?.();

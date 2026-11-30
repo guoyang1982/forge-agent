@@ -46,6 +46,7 @@ import {
   type FlowMoveResult,
   type FlowSplitStatus,
   type FlowStep,
+  OPERATING_SEATS,
   talentTemplateIdForSeatTitle,
   toDraftTalentPack,
   type DecideStageGateInput,
@@ -194,6 +195,10 @@ export function createCompanyModule(options: {
         organizationTree(context, companyIdParam(params)));
       register(DAEMON_COMPANY_METHODS.ORGANIZATION_ENSURE_CREW, (params) =>
         ensureOperatingCrew(context, params));
+      register(DAEMON_COMPANY_METHODS.ORGANIZATION_OPEN_SEAT, (params) =>
+        openOperatingSeat(context, params));
+      register(DAEMON_COMPANY_METHODS.ORGANIZATION_CREATE_DEPARTMENT, (params) =>
+        createOrganizationDepartment(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_HIRE, (params) =>
         context.company.org.hire({
           companyId: companyIdParam(params),
@@ -208,6 +213,12 @@ export function createCompanyModule(options: {
         onboardEmployee(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_BIND, (params) =>
         bindEmployee(context, params));
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_OFFBOARD, (params) =>
+        offboardEmployee(context, params));
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_SET_AUTONOMY, (params) =>
+        setEmployeeAutonomy(context, params));
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_MOVE_DEPARTMENT, (params) =>
+        moveEmployeeDepartment(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_GRANT_DEFAULT_WORKSPACE, (params) =>
         grantDefaultWorkspace(context, params));
       register(DAEMON_COMPANY_METHODS.GOALS_CREATE, (params) =>
@@ -696,13 +707,74 @@ async function onboardOptions(context: ForgeDaemonContext, companyId: string) {
     positions: tree.positions.map((position) => ({
       id: position.id,
       title: position.title,
+      departmentId: position.departmentId,
       occupied: occupied.has(position.id),
       talentTemplateId: talentTemplateIdForSeatTitle(position.title),
+    })),
+    departments: tree.departments.map((department) => ({
+      id: department.id,
+      name: department.name,
+    })),
+    seatCatalog: OPERATING_SEATS.map((seat) => ({
+      title: seat.title,
+      department: seat.department,
+      talentTemplateId: seat.talentTemplateId,
     })),
     talents: await listOnboardTalents(context),
     models: listModelProfiles(),
     workspaces: listCoreWorkspaces(context),
   };
+}
+
+function openOperatingSeat(context: ForgeDaemonContext, params: Params) {
+  const companyId = companyIdParam(params);
+  context.company.org.ensureOperatingSeats(companyId);
+  return context.company.org.openSeat({
+    companyId,
+    departmentId: stringParam(params, "departmentId"),
+    title: stringParam(params, "title"),
+  });
+}
+
+function createOrganizationDepartment(context: ForgeDaemonContext, params: Params) {
+  const companyId = companyIdParam(params);
+  const name = stringParam(params, "name").trim();
+  if (!name || name.length > 40) {
+    invalidRequest("department name must be 1-40 characters");
+  }
+  const existing = context.company.org.tree(companyId).departments
+    .find((department) => department.name === name);
+  if (existing) {
+    invalidRequest("department already exists");
+  }
+  return context.company.org.createDepartment({
+    companyId,
+    name,
+    parentId: optionalStringParam(params, "parentId"),
+  });
+}
+
+function offboardEmployee(context: ForgeDaemonContext, params: Params) {
+  return context.company.org.endEmployment({
+    companyId: companyIdParam(params),
+    employeeId: stringParam(params, "employeeId"),
+  });
+}
+
+function setEmployeeAutonomy(context: ForgeDaemonContext, params: Params) {
+  return context.company.org.setAutonomyLevel({
+    companyId: companyIdParam(params),
+    employeeId: stringParam(params, "employeeId"),
+    autonomyLevel: desktopAutonomyParam(params),
+  });
+}
+
+function moveEmployeeDepartment(context: ForgeDaemonContext, params: Params) {
+  return context.company.org.moveEmployeeDepartment({
+    companyId: companyIdParam(params),
+    employeeId: stringParam(params, "employeeId"),
+    departmentId: stringParam(params, "departmentId"),
+  });
 }
 
 async function onboardEmployee(context: ForgeDaemonContext, params: Params) {
@@ -713,13 +785,14 @@ async function onboardEmployee(context: ForgeDaemonContext, params: Params) {
   );
   const modelProfileId = resolveModelProfile(optionalModelProfileId(params));
   const workspaces = workspaceGrantsParam(context, params);
+  const autonomyLevel = optionalDesktopAutonomyParam(params) ?? 2;
   return context.store.db.transaction(() => {
     const hired = context.company.org.hire({
       companyId,
       displayName: stringParam(params, "displayName"),
       positionId: stringParam(params, "positionId"),
       managerEmployeeId: optionalStringParam(params, "managerEmployeeId"),
-      autonomyLevel: 2,
+      autonomyLevel,
     });
     const binding = bindEmployeeKit(context, {
       companyId,
@@ -2208,6 +2281,22 @@ function autonomyParam(params: Params): 0 | 1 | 2 | 3 | 4 {
     invalidRequest("autonomyLevel must be an integer from 0 to 4");
   }
   return value as 0 | 1 | 2 | 3 | 4;
+}
+
+/** Desktop hire/edit only opens L0–L2; L3/L4 stay out of that surface. */
+function desktopAutonomyParam(params: Params): 0 | 1 | 2 {
+  const value = params.autonomyLevel;
+  if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 2) {
+    invalidRequest("autonomyLevel must be an integer from 0 to 2");
+  }
+  return value as 0 | 1 | 2;
+}
+
+function optionalDesktopAutonomyParam(params: Params): 0 | 1 | 2 | undefined {
+  if (params.autonomyLevel === undefined || params.autonomyLevel === null || params.autonomyLevel === "") {
+    return undefined;
+  }
+  return desktopAutonomyParam(params);
 }
 
 function workItemTypeParam(params: Params) {

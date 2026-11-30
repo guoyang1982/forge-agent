@@ -1456,6 +1456,53 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    "forge:inbox-list",
+    async (_event, payload?: { unreadOnly?: unknown; limit?: unknown }) => {
+      const cfg = loadConfig();
+      return requestDaemonMethod(cfg, DAEMON_METHODS.LIST_INBOX, {
+        unreadOnly: payload?.unreadOnly === true,
+        limit: typeof payload?.limit === "number" ? payload.limit : undefined,
+      });
+    },
+  );
+
+  ipcMain.handle("forge:capture-regression", async (_event, payload?: { sessionId?: unknown }) => {
+    const cfg = loadConfig();
+    return requestDaemonMethod(cfg, DAEMON_METHODS.CAPTURE_REGRESSION, {
+      sessionId: String(payload?.sessionId ?? ""),
+    });
+  });
+
+  ipcMain.handle("forge:failure-stats", async (_event, payload?: { days?: unknown }) => {
+    const cfg = loadConfig();
+    return requestDaemonMethod(cfg, DAEMON_METHODS.FAILURE_STATS, {
+      days: typeof payload?.days === "number" ? payload.days : 7,
+    });
+  });
+
+  ipcMain.handle(
+    "forge:inbox-mark-read",
+    async (_event, payload?: { ids?: unknown; sessionId?: unknown }) => {
+      const cfg = loadConfig();
+      return requestDaemonMethod(cfg, DAEMON_METHODS.MARK_INBOX_READ, {
+        ids: Array.isArray(payload?.ids) ? payload.ids.map(String) : undefined,
+        sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : undefined,
+      });
+    },
+  );
+
+  ipcMain.handle(
+    "forge:steer-run",
+    async (_event, payload: { sessionId?: unknown; message?: unknown }) => {
+      const cfg = loadConfig();
+      return requestDaemonMethod(cfg, DAEMON_METHODS.STEER_RUN, {
+        sessionId: String(payload?.sessionId ?? ""),
+        message: String(payload?.message ?? ""),
+      });
+    },
+  );
+
+  ipcMain.handle(
     "forge:respond-permission",
     async (
       _event,

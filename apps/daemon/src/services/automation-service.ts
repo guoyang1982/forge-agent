@@ -54,6 +54,7 @@ import {
 import type { AutomationSchedulerHost } from "./automation-scheduler-host.js";
 import type { AutomationGovernanceService } from "./automation-governance.js";
 import { readForgeRunResult } from "./forge-run-results.js";
+import type { InboxStore } from "./inbox-service.js";
 
 export interface DurableAutomationDeps {
   db: Database;
@@ -151,6 +152,7 @@ export interface ExecuteAutomationDeps {
   scheduler: AutomationSchedulerHost;
   cfg: ForgeConfig;
   durable: DurableAutomationDeps;
+  inbox?: InboxStore;
 }
 
 function automationResultNotificationText(
@@ -442,12 +444,21 @@ export async function executeAutomation(
       emit({ type: "warning", sessionId, message: msg });
       preview = `${msg}\n${result.finalText}`.slice(0, 200);
     }
+    if (auto.trigger.type === "wakeup") {
+      deps.inbox?.record({ sessionId, kind: "wakeup_ran", title: auto.name, detail: preview });
+    }
     return deps.store.finishRun(run.id, {
       status: "success",
       preview,
     })!;
   } catch (e) {
     releaseFailedDurableOccurrence(deps, run);
+    deps.inbox?.record({
+      sessionId,
+      kind: "automation_failed",
+      title: `自动化失败：${auto.name}`,
+      detail: String(e),
+    });
     return deps.store.finishRun(run.id, {
       status: "failed",
       error: String(e),
@@ -465,6 +476,9 @@ export async function executeAutomation(
       if (auto.trigger.type === "cron") {
         const next = computeNextRun(auto.trigger.cron, auto.trigger.timezone);
         deps.store.setNextRunAt(automationId, next);
+        await deps.scheduler.reschedule(automationId);
+      } else if (auto.trigger.type === "wakeup" && trigger === "schedule") {
+        deps.store.recordWakeupFire(automationId);
         await deps.scheduler.reschedule(automationId);
       }
     }

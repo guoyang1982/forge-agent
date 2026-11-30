@@ -184,6 +184,7 @@ describe("draft assignment", () => {
     expect(prompt).toContain("验收可判定");
     expect(prompt).toContain("你负责把模糊需求写成可执行规格");
     expect(prompt).toContain("不要照抄需求原文");
+    expect(prompt).toContain("不要替提出人补充没提过的功能");
     expect(generated.source).toBe("employee");
     expect(generated.talentRole).toBe("产品助理");
     expect(generated.spec).toContain("陨石求生");

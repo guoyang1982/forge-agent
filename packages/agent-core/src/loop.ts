@@ -78,6 +78,16 @@ export interface RunAgentInput {
   /** Restrict which tools this loop may see/call (e.g. read-only sub-agents). */
   allowTool?: (name: string) => boolean;
   runtimePolicy?: RuntimePolicy;
+  /**
+   * Messages the user sent while this run was in flight. Drained before each
+   * model call and before delivering a final answer, so a steer lands in the
+   * current run instead of waiting for the next turn.
+   */
+  drainSteerMessages?: () => string[];
+}
+
+export function formatSteerMessage(text: string): string {
+  return `[用户在任务执行中补充]\n${text}`;
 }
 
 export interface RunAgentOutput {
@@ -238,6 +248,14 @@ export async function runReActLoop(
     toolCleanups.clear();
   };
   let noToolRetryUsed = false;
+  const applySteer = (): boolean => {
+    const steered = input.drainSteerMessages?.() ?? [];
+    for (const text of steered) {
+      messages.push({ role: "user", content: formatSteerMessage(text) });
+      onEvent?.({ type: "steer_applied", message: text });
+    }
+    return steered.length > 0;
+  };
 
   const reviewerClient = config.reflection?.enabled
     ? new LlmClient(resolveReviewerModel(config))
@@ -247,6 +265,7 @@ export async function runReActLoop(
   try {
     for (let step = 0; step < maxSteps; step++) {
     throwIfAborted(signal);
+    applySteer();
     const stepNum = step + 1;
     onEvent?.({ type: "step_start", step: stepNum, maxSteps });
 
@@ -412,11 +431,13 @@ export async function runReActLoop(
           messages.push({ role: "user", content: formatReflectionNudge(verdict) });
           continue;
         }
+        if (applySteer()) continue;
         return { finalText: text, messages };
       }
       if (text || response.reasoningContent) {
         messages.push(assistantMessage(config, response));
       }
+      if (applySteer()) continue;
       return { finalText: text, messages };
     }
 

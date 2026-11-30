@@ -190,6 +190,9 @@ importers:
       '@forge/context':
         specifier: workspace:*
         version: link:../../packages/context
+      '@forge/evals':
+        specifier: workspace:*
+        version: link:../../packages/evals
       '@forge/event-store':
         specifier: workspace:*
         version: link:../../packages/event-store

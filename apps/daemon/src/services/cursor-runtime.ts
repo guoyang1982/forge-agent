@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type {
   AgentEvent,
   RunRequest,
@@ -10,6 +10,7 @@ import type {
 } from "@forge/protocol";
 import { prewarmAcpRuntime, runAcpRuntime } from "./acp-runtime.js";
 import { loadForgeAcpMcpServers } from "./acp-mcp-bridge.js";
+import { invalidateCli, resolveCli } from "./cli-binary.js";
 
 interface CursorRuntimeOptions {
   cwd: string;
@@ -42,12 +43,22 @@ function readString(value: unknown, keys: string[]): string | null {
   return null;
 }
 
-export function resolveCursorBinary(): string | null {
+/** `FORGE_CURSOR_PATH` overrides discovery; `refresh` re-probes a cached hit (e.g. runtime listing). */
+export function resolveCursorBinary(options?: { refresh?: boolean }): string | null {
   for (const candidate of CURSOR_BIN_CANDIDATES) {
-    const probe = spawnSync(candidate, ["--version"], { stdio: "ignore" });
-    if (!probe.error) return candidate;
+    const found = resolveCli(candidate, {
+      envVar: candidate === "cursor-agent" ? "FORGE_CURSOR_PATH" : undefined,
+      refresh: options?.refresh,
+    });
+    if (found) return found.path;
+    // An explicit override that does not run must not fall through to another binary.
+    if (process.env.FORGE_CURSOR_PATH?.trim()) return null;
   }
   return null;
+}
+
+export function invalidateCursorBinary(): void {
+  for (const candidate of CURSOR_BIN_CANDIDATES) invalidateCli(candidate);
 }
 
 function toCursorAcpArgs(request: RunRequest): string[] {
@@ -177,11 +188,14 @@ async function runCursorCommand(
       stderr += chunk.toString("utf8");
     });
     child.once("error", (cause) => {
+      invalidateCursorBinary();
       reject(cause instanceof Error ? cause : new Error(String(cause)));
     });
     child.once("exit", (code) => resolve({ stdout, stderr, code }));
   });
 }
+
+const CURSOR_AUTH_REQUIRED = /authentication required|not logged in|login required|unauthenticated/i;
 
 export function listCursorModes(): RuntimeModeSummary[] {
   return CURSOR_MODES;
@@ -223,7 +237,7 @@ export async function listCursorModels(cwd: string): Promise<RuntimeModelListRes
 }
 
 export async function probeCursorRuntime(cwd: string): Promise<RuntimeProbeResult> {
-  const binary = resolveCursorBinary();
+  const binary = resolveCursorBinary({ refresh: true });
   if (!binary) {
     return {
       provider: "cursor",
@@ -267,7 +281,19 @@ export async function probeCursorRuntime(cwd: string): Promise<RuntimeProbeResul
   try {
     const listed = await listCursorModels(cwd);
     models = listed.models;
-  } catch {
+  } catch (cause) {
+    // `status` can report a cached login while model listing still demands auth.
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (CURSOR_AUTH_REQUIRED.test(message)) {
+      return {
+        provider: "cursor",
+        status: "needs_setup",
+        message: "Cursor 登录已失效，请运行 cursor-agent login 或设置 CURSOR_API_KEY",
+        binaryPath: binary,
+        modes: CURSOR_MODES,
+        models: [],
+      };
+    }
     models = [];
   }
 

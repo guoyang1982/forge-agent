@@ -14,6 +14,13 @@ export type {
 
 export { assignWaves, talentExecutionWaves } from "./waves.js";
 export {
+  applyWaveCheckpoint,
+  buildWaveCheckpointPrompt,
+  parseWaveCheckpoint,
+  type WaveCheckpointDecision,
+  type WaveCheckpointResult,
+} from "./checkpoint.js";
+export {
   talentArtifactDirRelPath,
   talentArtifactRelPath,
   talentArtifactSlug,

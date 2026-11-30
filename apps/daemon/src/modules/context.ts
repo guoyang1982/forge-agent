@@ -24,6 +24,7 @@ import type { ForgeRuntime } from "../runtime.js";
 import type { AutomationSchedulerHost } from "../services/automation-scheduler-host.js";
 import type { AutomationGovernanceService } from "../services/automation-governance.js";
 import type { CancelService } from "../services/cancel-service.js";
+import type { InboxStore } from "../services/inbox-service.js";
 import type { ChannelGatewayHost } from "../services/channel-gateway-host.js";
 import type { FirstPartyRunCoordinator } from "../services/first-party-run.js";
 import type { DaemonContext } from "../host/types.js";
@@ -42,6 +43,7 @@ export interface ForgeDaemonContext extends DaemonContext {
   automationStore: AutomationStore;
   channelStore: ChannelStore;
   cancelService: CancelService;
+  inbox: InboxStore;
   firstPartyRuns: FirstPartyRunCoordinator;
   schedulerHost: AutomationSchedulerHost;
   channelGatewayHost: ChannelGatewayHost;

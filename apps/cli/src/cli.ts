@@ -62,6 +62,7 @@ import { wrapRunEventHandler } from "./network-confirm.js";
 import { createProgressReporter } from "./progress.js";
 import { runModelCommand } from "./model-cli.js";
 import { registerAutomationCommands } from "./automation-cli.js";
+import { registerInboxCommands, registerStatsCommands } from "./inbox-cli.js";
 import { registerExtCommands } from "./ext-cli.js";
 
 export const VERSION = "0.2.0";
@@ -992,6 +993,8 @@ program
   });
 
 registerAutomationCommands(program);
+registerInboxCommands(program);
+registerStatsCommands(program);
 registerExtCommands(program);
 
 async function main(): Promise<void> {
