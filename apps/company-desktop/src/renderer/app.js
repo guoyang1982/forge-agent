@@ -1558,6 +1558,12 @@ function waitingOutputBody(d) {
   return (d.outputs || []).filter((o) => o.stepId === d.stepId && o.status === "waiting").at(-1)?.bodyMd || "";
 }
 
+function publishAuthPendingFromBody(body) {
+  return /没有(?:小红书|头条|今日头条)?账号|账号权限|去连接账号|needs_auth|创作者登录已失效|请先.*登录/i.test(
+    String(body || ""),
+  );
+}
+
 function figmaAuthPendingFromBody(body) {
   const text = String(body || "").slice(0, 4_000);
   if (/https?:\/\/([\w.-]+\.)?figma\.com\//i.test(text) && !/缺\s*Figma\s*授权|未授权|未见\s*Figma|needsAuth/i.test(text)) {
@@ -1623,6 +1629,22 @@ function quickReplyOptions(d, step) {
   if (d.status !== "wait_you" || HUMAN_ROLES.has(step.role)) return [];
   const clarify = clarifyOptionsFromComments(d);
   if (clarify.length) return clarify;
+  const publishBodies = [
+    waitingOutputBody(d),
+    ...(state.comments || [])
+      .slice(-12)
+      .filter((c) => c.authorKind === "employee")
+      .map((c) => c.body),
+  ].join("\n");
+  if ((d.status === "wait_you" || d.status === "running") && publishAuthPendingFromBody(publishBodies)) {
+    return [{
+      label: "去连接账号",
+      connectPublish: true,
+      body: "__connect_publish__",
+      title: "打开组织页登录发布账号",
+      primary: true,
+    }];
+  }
   const waiting = (d.outputs || []).some((o) => o.stepId === d.stepId && o.status === "waiting");
   const pendingSubs = pendingBuildSubtasks(d);
   // Build split: children already submitted even if parent has no「waiting」output yet.
@@ -1765,7 +1787,8 @@ function discussComposer(d, step) {
             opt.danger ? "danger" : "",
           ].filter(Boolean).join(" ");
           const authAttr = opt.authorizeFigma ? " data-authorize-figma" : "";
-          return `<button type="button" class="${cls}" data-quick-reply="${esc(opt.body)}"${opt.fillOnly ? " data-quick-fill" : ""}${authAttr} title="${esc(opt.title || opt.label)}" ${state.sendingComment || state.authorizingFigma ? "disabled" : ""}>${esc(opt.authorizeFigma && state.authorizingFigma ? "正在打开授权…" : opt.label)}</button>`;
+          const publishAttr = opt.connectPublish ? " data-connect-publish" : "";
+          return `<button type="button" class="${cls}" data-quick-reply="${esc(opt.body)}"${opt.fillOnly ? " data-quick-fill" : ""}${authAttr}${publishAttr} title="${esc(opt.title || opt.label)}" ${state.sendingComment || state.authorizingFigma ? "disabled" : ""}>${esc(opt.authorizeFigma && state.authorizingFigma ? "正在打开授权…" : opt.label)}</button>`;
         }).join("")}</div>
       </div>`
     : "";
@@ -2271,6 +2294,16 @@ async function disconnectPublishAccount(accountId) {
   state.publishLoginPending = "";
   toast("已断开，需重新登录才能发布。");
   await refreshPublishAccounts();
+}
+
+async function openPublishAccountsPanel() {
+  state.orgTab = "staffing";
+  state.editEmployee = "";
+  state.workAssign = "";
+  state.workAssignEmployee = "";
+  showPage("organization");
+  await refreshPublishAccounts();
+  document.querySelector("#publishAccountsCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function setOrgTab(tab) {
@@ -3472,6 +3505,9 @@ document.addEventListener("click", async (event) => {
     const body = target.getAttribute("data-quick-reply") || "";
     if (target.hasAttribute("data-authorize-figma") || body === "__authorize_figma__") {
       return authorizeFigmaForCurrentWork();
+    }
+    if (target.hasAttribute("data-connect-publish") || body === "__connect_publish__") {
+      return openPublishAccountsPanel();
     }
     if (target.hasAttribute("data-quick-fill")) {
       state.draft = body;

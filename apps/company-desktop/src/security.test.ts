@@ -165,6 +165,11 @@ describe("company renderer guardrails", () => {
     expect(app).toContain("去连接账号");
   });
 
+  it("offers connect-publish-account quick action like Figma auth", () => {
+    expect(app).toContain("data-connect-publish");
+    expect(app).toMatch(/去连接账号/);
+  });
+
   it("gives projects their own page with flow and workspace on each card", () => {
     const nav = markup.slice(markup.indexOf('class="nav-list"'), markup.indexOf('class="rail-foot"'));
     const order = ["overview", "board", "projects", "organization", "flows"].map((page) => nav.indexOf(`data-nav="${page}"`));
