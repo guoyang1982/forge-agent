@@ -15,6 +15,7 @@ describe("publishing-social-post", () => {
     expect(text).toContain("connector_publish");
     expect(text).toContain("connector_list_publish_accounts");
     expect(text).toContain("payload");
+    expect(text).toMatch(/no account|没有账号|ask for a connection|请.*连接/i);
     expect(text).not.toMatch(forbidden);
   });
 });
