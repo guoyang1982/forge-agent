@@ -158,6 +158,13 @@ describe("company renderer guardrails", () => {
     expect(app).toContain("setOrgTab");
   });
 
+  it("renders a publish accounts panel on organization", () => {
+    expect(markup).toContain('id="publishAccounts"');
+    expect(app).toContain("company.publish.listAccounts");
+    expect(app).toContain("company.publish.beginXiaohongshuLogin");
+    expect(app).toContain("去连接账号");
+  });
+
   it("gives projects their own page with flow and workspace on each card", () => {
     const nav = markup.slice(markup.indexOf('class="nav-list"'), markup.indexOf('class="rail-foot"'));
     const order = ["overview", "board", "projects", "organization", "flows"].map((page) => nav.indexOf(`data-nav="${page}"`));

@@ -39,7 +39,19 @@ const METHODS = {
   setProjectFlow: "company.projects.setFlow",
   comments: "company.comments.list",
   addComment: "company.comments.add",
+  publishListAccounts: "company.publish.listAccounts",
+  publishBeginXiaohongshuLogin: "company.publish.beginXiaohongshuLogin",
+  publishConfirmXiaohongshuLogin: "company.publish.confirmXiaohongshuLogin",
+  publishBeginToutiaoLogin: "company.publish.beginToutiaoLogin",
+  publishConfirmToutiaoLogin: "company.publish.confirmToutiaoLogin",
+  publishDisconnectAccount: "company.publish.disconnectAccount",
 };
+
+const PUBLISH_CHANNELS = [
+  { connectorId: "xiaohongshu-browser", label: "小红书创作者" },
+  { connectorId: "toutiao-browser", label: "今日头条头条号" },
+];
+/** Discussion quick replies may send operators「去连接账号」to the staffing publish panel. */
 
 const ACTOR = "ceo";
 const STATUS_LABEL = { wait_you: "等你处理", running: "执行中", queued: "排队中", paused: "已暂停", returned: "被打回", done: "已完成", dropped: "不做" };
@@ -61,10 +73,11 @@ const PHASE_COLOR = { 探索: "#7c3aed", 设计: "#0284c7", 交付: "#0f766e", �
 const MATERIAL_LABEL = { file: "文件", link: "链接", note: "备注" };
 const ACCESS_LABEL = { anyone: "谁都可以", department: "只限本部门", managers: "只限上级" };
 const CREW_GENDER = {
-  林川: "m", 苏衡: "m", 江澄: "m", 沈清: "f", 乔麦: "f", 闻启: "m",
+  程晚: "f", 林川: "m", 苏衡: "m", 江澄: "m", 沈清: "f", 乔麦: "f", 闻启: "m",
   顾言: "m", 温砚: "f", 韩舟: "m", 叶宁: "f", 沈律: "m",
 };
 const PORTRAITS = {
+  程晚: "avatars/chengwan.jpg",
   林川: "avatars/linchuan.jpg",
   苏衡: "avatars/suheng.jpg",
   江澄: "avatars/jiangcheng.jpg",
@@ -172,6 +185,8 @@ const state = {
   loading: false,
   sendingComment: false,
   authorizingFigma: false,
+  publishAccounts: { accounts: [], states: [] },
+  publishLoginPending: "",
   pendingComment: null,
   railCollapsed: localStorage.getItem("forgeCompany.railCollapsed") === "1",
   itemDocCollapsed: localStorage.getItem("forgeCompany.itemDocCollapsed") === "1",
@@ -267,6 +282,7 @@ function personTrade(title) {
   if (/运营|增长/.test(text)) return "growth";
   if (/支持|客服/.test(text)) return "support";
   if (/财务|合规/.test(text)) return "finance";
+  if (/总裁|事务|幕僚/.test(text)) return "office";
   if (/前端/.test(text)) return "frontend";
   if (/工程|研发|开发|执行/.test(text)) return "engineering";
   return "general";
@@ -283,6 +299,7 @@ function portraitSvg(gender, trade) {
     growth: "#b25b4a",
     support: "#4f7d78",
     finance: "#5c6670",
+    office: "#3e4c63",
     general: "#6a7c74",
   }[trade] || "#6a7c74";
   const hair = gender === "f" ? "#3b2924" : "#241e1b";
@@ -971,6 +988,9 @@ function bannerFor(d, step) {
   const latest = (d.outputs || []).filter((o) => o.stepId === d.stepId).at(-1);
   if (d.draftError && (d.status === "running" || d.status === "queued")) {
     return { tone: "error", title: `没能开始「${step.name}」`, text: `${d.draftError}。可以点「重试」，或换一位负责人。` };
+  }
+  if (String(d.expectedOutcome || "").startsWith("循环") && d.status === "queued") {
+    return { tone: "", title: `循环中 · ${step.name}`, text: `${d.expectedOutcome}。上一轮结果在左侧，到点自动再跑，不用确认。` };
   }
   switch (d.status) {
     case "wait_you":
@@ -2175,6 +2195,84 @@ async function ensureOnboardOptions() {
   }
 }
 
+function publishStateFor(connectorId) {
+  return (state.publishAccounts?.states || []).find((row) => row.connectorId === connectorId) || null;
+}
+
+function publishHealthLabel(health) {
+  if (health === "connected") return "已连接";
+  if (health === "needs_auth") return "需登录";
+  return "未连接";
+}
+
+async function refreshPublishAccounts() {
+  try {
+    const data = await invoke(METHODS.publishListAccounts);
+    state.publishAccounts = {
+      accounts: Array.isArray(data?.accounts) ? data.accounts : [],
+      states: Array.isArray(data?.states) ? data.states : [],
+    };
+  } catch (error) {
+    state.publishAccounts = { accounts: [], states: [] };
+    if (state.view === "organization" && state.orgTab === "staffing") {
+      toast(`读取发布账号失败：${errorMessage(error)}`, true);
+    }
+  }
+  renderPublishAccounts();
+}
+
+function renderPublishAccounts() {
+  const host = $("#publishAccounts");
+  if (!host) return;
+  host.innerHTML = PUBLISH_CHANNELS.map((channel) => {
+    const row = publishStateFor(channel.connectorId);
+    const health = row?.health || "";
+    const connected = health === "connected";
+    const pending = state.publishLoginPending === channel.connectorId;
+    const accountId = row?.accountId || row?.connectorAccountId || "";
+    let action = "";
+    if (connected && accountId) {
+      action = `<button type="button" class="btn ghost sm" data-publish-disconnect="${esc(channel.connectorId)}" data-account-id="${esc(accountId)}">断开</button>`;
+    } else if (pending) {
+      action = `<button type="button" class="btn primary sm" data-publish-confirm="${esc(channel.connectorId)}">我已登录</button>`;
+    } else {
+      action = `<button type="button" class="btn sm" data-publish-login="${esc(channel.connectorId)}">登录</button>`;
+    }
+    const meta = [publishHealthLabel(connected ? "connected" : health || ""), row?.name].filter(Boolean).join(" · ");
+    return `<div class="publish-row"><div><b>${esc(channel.label)}</b><small class="muted">${esc(meta || "未连接")}</small></div>${action}</div>`;
+  }).join("");
+}
+
+async function beginPublishLogin(connectorId) {
+  const begin = connectorId === "xiaohongshu-browser"
+    ? METHODS.publishBeginXiaohongshuLogin
+    : METHODS.publishBeginToutiaoLogin;
+  toast(connectorId === "xiaohongshu-browser"
+    ? "正在打开小红书创作者页面。登录完成后点「我已登录」。"
+    : "正在打开头条号页面。登录完成后点「我已登录」。");
+  await invoke(begin);
+  state.publishLoginPending = connectorId;
+  renderPublishAccounts();
+}
+
+async function confirmPublishLogin(connectorId) {
+  const confirm = connectorId === "xiaohongshu-browser"
+    ? METHODS.publishConfirmXiaohongshuLogin
+    : METHODS.publishConfirmToutiaoLogin;
+  await invoke(confirm);
+  state.publishLoginPending = "";
+  toast("发布账号已连接。");
+  await refreshPublishAccounts();
+}
+
+async function disconnectPublishAccount(accountId) {
+  if (!accountId) return toast("没有可断开的账号", true);
+  await invoke(METHODS.publishDisconnectAccount, { connectorAccountId: accountId });
+  state.publishLoginPending = "";
+  toast("已断开，需重新登录才能发布。");
+  await refreshPublishAccounts();
+}
+
 function setOrgTab(tab) {
   state.orgTab = tab === "staffing" ? tab : "people";
   if (state.orgTab !== "people") state.editEmployee = "";
@@ -2193,6 +2291,7 @@ function renderOrganization() {
     renderOrgForms();
     renderEmployeeEditor();
   });
+  if (state.orgTab === "staffing") void refreshPublishAccounts();
   setOrgTab(state.orgTab);
   const departments = state.org?.departments || [];
   const items = state.board?.items || [];
@@ -3170,6 +3269,24 @@ document.addEventListener("click", async (event) => {
     renderOrganization();
     return;
   }
+  if (target.hasAttribute("data-publish-login")) {
+    try {
+      await run("打开发布登录", () => beginPublishLogin(target.getAttribute("data-publish-login") || ""));
+    } catch {}
+    return;
+  }
+  if (target.hasAttribute("data-publish-confirm")) {
+    try {
+      await run("确认发布登录", () => confirmPublishLogin(target.getAttribute("data-publish-confirm") || ""));
+    } catch {}
+    return;
+  }
+  if (target.hasAttribute("data-publish-disconnect")) {
+    try {
+      await run("断开发布账号", () => disconnectPublishAccount(target.getAttribute("data-account-id") || ""));
+    } catch {}
+    return;
+  }
   if (target.dataset.editEmployee) {
     state.workAssign = "";
     state.workAssignEmployee = "";
@@ -3995,6 +4112,25 @@ $("#bindForm").addEventListener("submit", async (event) => {
     toast(`已保存 ${employee.displayName} 的配置。`);
     $("#bindWorkspaces").dataset.employee = "";
     workspacePages.delete("bindWorkspaces");
+    await loadAll();
+  } catch {}
+});
+
+$("#refreshPublishKit")?.addEventListener("click", async () => {
+  const employee = employees().find((person) => person.id === state.editEmployee);
+  if (!employee) return toast("先选择一名员工", true);
+  const form = $("#bindForm");
+  const talentTemplateId = employee.profile?.talentTemplateId
+    || form?.elements?.talentTemplateId?.value
+    || "marketing-growth-hacker";
+  try {
+    await run("补齐发布能力", () => invoke(METHODS.bind, {
+      employeeId: employee.id,
+      talentTemplateId,
+      modelProfileId: employee.profile?.modelProfileId || runtimeBindingFromForm(form) || undefined,
+      workspaces: workspaceGrantsForSave(employee, $("#bindWorkspaces")),
+    }));
+    toast("已按人才包刷新技能与工具（含发布）");
     await loadAll();
   } catch {}
 });

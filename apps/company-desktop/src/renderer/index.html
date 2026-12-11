@@ -209,6 +209,7 @@
                   </fieldset>
                   <div class="row wrap">
                     <button class="btn primary" type="submit">保存</button>
+                    <button class="btn ghost" type="button" id="refreshPublishKit">补齐发布能力</button>
                     <button class="btn ghost" type="button" id="offboardEmployee" style="color:#b42318">离职腾岗</button>
                   </div>
                   <p class="muted small">改部门会带走当前岗位。L3、L4 不在这里开放。</p>
@@ -218,6 +219,11 @@
           </div>
 
           <div class="org-panel hidden" data-org-panel="staffing">
+            <section class="card publish-accounts-card" id="publishAccountsCard">
+              <h2>发布账号</h2>
+              <p class="muted small">登录小红书或今日头条创作者账号后，运营才能经连接器发布。与 Forge 工作台连接器共用同一登录态。讨论区提示「去连接账号」时请在这里登录。</p>
+              <div id="publishAccounts" class="publish-accounts"></div>
+            </section>
             <div class="org-staffing">
               <section class="card">
                 <h2>入职</h2>
@@ -355,6 +361,6 @@
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     <script src="./markdown-preview.bundle.js?v=lifecycle-1"></script>
-    <script src="./app.js?v=lifecycle-58"></script>
+    <script src="./app.js?v=lifecycle-70"></script>
   </body>
 </html>
