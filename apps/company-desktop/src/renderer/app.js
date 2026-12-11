@@ -1522,8 +1522,16 @@ function logTab(d) {
     const content = e.handoff
       ? renderHandoffCard(e.text, d, step)
       : (e.text ? `<span class="event-text">${esc(e.text).replace(/\n/g, "<br>")}</span>` : "");
-    return `<div class="event"><div class="rail-dot"><span class="dot ${e.kind}"></span><span class="line"></span></div><div class="body${e.bubble ? " bubble" : ""}${e.mine ? " mine" : ""}${e.kind === "reply" || e.kind === "handoff" ? " answer" : ""}${e.kind === "typing" ? " typing" : ""}${e.handoff ? " handoff" : ""}"><span class="event-head"><span class="who-name">${esc(e.who)}</span> <span class="meta">${esc(e.meta)} · ${esc(formatTime(e.at))}</span>${e.status || ""}</span>${content}${e.hint ? `<span class="reply-hint">${esc(e.hint)}</span>` : ""}</div></div>`;
+    const face = eventAvatar(e.who);
+    return `<div class="event"><div class="rail-dot"><span class="dot ${e.kind}"></span><span class="line"></span></div><div class="body${e.bubble ? " bubble" : ""}${e.mine ? " mine" : ""}${e.kind === "reply" || e.kind === "handoff" ? " answer" : ""}${e.kind === "typing" ? " typing" : ""}${e.handoff ? " handoff" : ""}"><span class="event-head">${face}<span class="who-name">${esc(e.who)}</span> <span class="meta">${esc(e.meta)} · ${esc(formatTime(e.at))}</span>${e.status || ""}</span>${content}${e.hint ? `<span class="reply-hint">${esc(e.hint)}</span>` : ""}</div></div>`;
   }).join("")}</section>`;
+}
+
+function eventAvatar(who) {
+  const name = String(who || "").trim();
+  if (!name || name === "你" || name === "系统") return "";
+  if (!PORTRAITS[name] && !employees().some((person) => person.displayName === name)) return "";
+  return avatarHtml(name);
 }
 
 function waitingOutputBody(d) {
@@ -2226,7 +2234,7 @@ function renderOrganization() {
             <button type="button" class="btn ghost" data-work-assign="solo" data-employee="${esc(p.id)}" aria-pressed="${assigning && state.workAssign === "solo"}">安排一件事</button>
             <button type="button" class="btn ghost" data-work-assign="loop" data-employee="${esc(p.id)}" aria-pressed="${assigning && state.workAssign === "loop"}">定期来做</button>
           </span>
-          <label class="person-access">谁可以把事交给${pronoun}
+          <label class="person-access"><span>谁可以把事交给${pronoun}</span>
             <select data-access="${esc(p.id)}" aria-label="${esc(`谁可以把事交给${p.displayName}。你亲自安排不受这个限制。`)}" title="其他数字员工把事交给${esc(pronoun)}时，谁可以交。你亲自安排不受限制。">${access}</select>
           </label>
         </div>
