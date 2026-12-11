@@ -51,10 +51,11 @@ import {
 } from "./runtime.js";
 import { DaemonHost } from "./host/daemon-host.js";
 import { createDaemonModules } from "./modules/index.js";
-import { notifyCompanyLifecycleRunTerminal, previewCompanyApprovalForRun } from "./modules/company-module.js";
+import { companyLoopWorkItemId, notifyCompanyLifecycleRunTerminal, previewCompanyApprovalForRun, startScheduledCompanyLoop } from "./modules/company-module.js";
 import type { ForgeDaemonContext } from "./modules/context.js";
 import {
   executeAutomation,
+  executeCompanyLoopTick,
   reconcileAutomationRuns,
 } from "./services/automation-service.js";
 import { AutomationSchedulerHost } from "./services/automation-scheduler-host.js";
@@ -310,6 +311,9 @@ const localPublish = {
       throw new Error(browserUnavailable(error));
     }
   },
+  disconnectAccount: (connectorAccountId: string) => {
+    markAccountNeedsAuth(forgeStore.db, connectorAccountId);
+  },
 };
 function browserUnavailable(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -440,8 +444,14 @@ schedulerHost = new AutomationSchedulerHost({
     cancelService.hasActiveRunForSession(automation.resumeSessionId)
       ? 120_000
       : null,
-  executeAutomation: (id, trigger, opts) =>
-    executeAutomation(id, trigger, {
+  executeAutomation: (id, trigger, opts) => {
+    const workItemId = trigger === "schedule"
+      ? companyLoopWorkItemId(automationStore.get(id)?.description)
+      : null;
+    if (workItemId) {
+      return executeCompanyLoopTick(id, { store: automationStore }, opts, () => startScheduledCompanyLoop(workItemId));
+    }
+    return executeAutomation(id, trigger, {
       store: automationStore,
       sessions,
       scheduler: schedulerHost,
@@ -455,7 +465,8 @@ schedulerHost = new AutomationSchedulerHost({
         clock: executionClock,
         governance: automationGovernance,
       },
-    }, opts),
+    }, opts);
+  },
 });
 const executorPump = createExecutorPump({
   tick: (limit) => executor.tick(limit),

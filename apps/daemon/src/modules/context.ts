@@ -74,5 +74,6 @@ export interface ForgeDaemonContext extends DaemonContext {
     confirmXiaohongshuLogin(): Promise<{ connectorId: string; accountId: string; name: string }>;
     beginToutiaoLogin(): Promise<{ status: "needs_auth"; loginUrl: string }>;
     confirmToutiaoLogin(): Promise<{ connectorId: string; accountId: string; name: string }>;
+    disconnectAccount?: (connectorAccountId: string) => void;
   };
 }
