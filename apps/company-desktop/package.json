@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js"
+    },
+    "./run-dev": {
+      "types": "./dist/run-dev.d.ts",
+      "import": "./dist/run-dev.js"
     }
   },
   "scripts": {

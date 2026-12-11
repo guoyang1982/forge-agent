@@ -578,7 +578,13 @@ async function runAcpTurn(options: AcpRuntimeOptions): Promise<RunResult> {
       options.emit(event);
     };
     client.setPermissionHandler(
-      createAcpPermissionHandler(emit, options.sessionId, options.signal),
+      createAcpPermissionHandler(emit, options.sessionId, options.signal, {
+        // Company and automation turns are unattended. Allow routine tools;
+        // high-risk shell still raises the permission card.
+        autoApproveSafe: Boolean(
+          options.request.companyWorkItemId || options.request.automationRun,
+        ),
+      }),
     );
     try {
       for await (const item of client.promptStream(acpSessionId, promptBlocks)) {

@@ -26,8 +26,8 @@ const FINISHED_BAD = new Set(["failed", "cancelled", "uncertain", "dead_letter"]
 /**
  * Per-employee delivery quality. A run belongs to the employee who requested
  * it; an approval decision counts for whoever ran the item's latest run before
- * it. In a flow, a reject sends back the work of the step it returns to, so it
- * counts against the last assignee of that step rather than the reviewer.
+ * it. In a flow, pass/reject credit the last assignee of the step that was
+ * accepted or returned to — not the reviewer who clicked.
  */
 export function buildEmployeeScorecards(db: Database.Database, companyId: string): EmployeeScorecard[] {
   const runs = db
@@ -98,22 +98,39 @@ export function buildEmployeeScorecards(db: Database.Database, companyId: string
   }
   const flowEvents = db
     .prepare(
-      `SELECT work_item_id AS workItemId, to_step_id AS toStepId, cause, assignee_id AS assigneeId, seq
+      `SELECT work_item_id AS workItemId, from_step_id AS fromStepId, to_step_id AS toStepId,
+              cause, assignee_id AS assigneeId, seq
        FROM company_flow_events WHERE company_id = ? ORDER BY work_item_id, seq, created_at, rowid`,
     )
-    .all(companyId) as Array<{ workItemId: string; toStepId: string; cause: string; assigneeId: string | null; seq: number }>;
+    .all(companyId) as Array<{
+      workItemId: string;
+      fromStepId: string | null;
+      toStepId: string;
+      cause: string;
+      assigneeId: string | null;
+      seq: number;
+    }>;
   const flowItems = new Set(flowEvents.map((event) => event.workItemId));
   const lastInStep = new Map<string, string>();
   for (const event of flowEvents) {
-    const key = `${event.workItemId}:${event.toStepId}`;
+    const toKey = `${event.workItemId}:${event.toStepId}`;
+    // Reject returns to a step → blame that step's last assignee.
     if (event.cause === "reject") {
-      const blamed = lastInStep.get(key);
+      const blamed = lastInStep.get(toKey);
       if (blamed) card(blamed).rejected += 1;
     }
-    if (event.assigneeId) lastInStep.set(key, event.assigneeId);
+    // Pass leaves a step → credit that step's last assignee (not the next owner).
+    if (event.cause === "pass" && event.fromStepId) {
+      const credited = lastInStep.get(`${event.workItemId}:${event.fromStepId}`);
+      if (credited) card(credited).approved += 1;
+    }
+    if (event.assigneeId) lastInStep.set(toKey, event.assigneeId);
   }
   for (const decision of decisions) {
-    if (decision.decision === "rejected" && flowItems.has(decision.workItemId)) continue;
+    // Flow items already scored via pass/reject events; avoid double-counting
+    // when APPROVALS_DECIDE also writes a decision row.
+    if (flowItems.has(decision.workItemId)) continue;
+    if (decision.decision !== "approved" && decision.decision !== "rejected") continue;
     // Older decisions have no run id; fall back to the latest run before them.
     const owner = (decision.runId ? runById.get(decision.runId) : undefined) ?? (byItem.get(decision.workItemId) ?? [])
       .filter((run) => run.linkedAt <= decision.decidedAt && run.employeeId)
@@ -122,7 +139,7 @@ export function buildEmployeeScorecards(db: Database.Database, companyId: string
     if (!owner?.employeeId) continue;
     const entry = card(owner.employeeId);
     if (decision.decision === "approved") entry.approved += 1;
-    else if (decision.decision === "rejected") entry.rejected += 1;
+    else entry.rejected += 1;
   }
   for (const entry of cards.values()) {
     const finished = entry.succeeded + entry.failed;

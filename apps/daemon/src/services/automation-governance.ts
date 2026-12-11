@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import type { AgentProfileStore } from "@forge/agent-profile";
 import { applyRequestedModel, loadConfig } from "@forge/config";
 import type { ValidationService } from "@forge/evidence";
@@ -156,8 +157,15 @@ export class AutomationGovernanceService {
         .prepare("SELECT id FROM core_grants WHERE id = ?")
         .get(grantId);
       if (existing) continue;
-      this.authorize(automation);
-      migrated += 1;
+      try {
+        this.authorize(automation);
+        migrated += 1;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.error(
+          `[forge] automation grant migrate failed for ${automation.id} (${automation.cwd}): ${detail}`,
+        );
+      }
     }
     return migrated;
   }
@@ -218,13 +226,34 @@ export class AutomationGovernanceService {
   }
 
   private ensureWorkspace(automation: AutomationRecord): string {
-    const id = `automation-workspace:${digest(automation.cwd)}`;
+    const preferredId = `automation-workspace:${digest(automation.cwd)}`;
+    const existingId = this.findWorkspaceIdForPath(automation.cwd);
+    if (existingId) return existingId;
     this.workspaces.registerWorkspace({
-      id,
+      id: preferredId,
       rootPath: automation.cwd,
       label: `Automation ${automation.name}`,
     });
-    return id;
+    return preferredId;
+  }
+
+  /** Reuse a company/shared workspace when the cwd is already registered. */
+  private findWorkspaceIdForPath(rootPath: string): string | undefined {
+    let canonical = rootPath;
+    try {
+      canonical = realpathSync.native(rootPath);
+    } catch {
+      // Path may be missing briefly; still match on the stored root_path.
+    }
+    const row = this.db
+      .prepare(
+        `SELECT id FROM core_workspaces
+         WHERE canonical_root_path = ? OR root_path = ?
+         ORDER BY CASE WHEN id LIKE 'automation-workspace:%' THEN 1 ELSE 0 END, id
+         LIMIT 1`,
+      )
+      .get(canonical, rootPath) as { id: string } | undefined;
+    return row?.id;
   }
 
   private ensureBudget(automation: AutomationRecord): string {

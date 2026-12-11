@@ -57,9 +57,15 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.board.get",
   "company.workItems.lifecycle",
   "company.workItems.act",
+  "company.workItems.update",
+  "company.workItems.remove",
   "company.workItems.register",
+  "company.workItems.assign",
+  "company.workItems.loop",
   "company.materials.add",
   "company.materials.remove",
+  "company.figma.authStatus",
+  "company.figma.beginAuth",
 ]);
 
 export type CompanyIpc = {
@@ -83,6 +89,41 @@ export function createCompanyPreloadApi(ipc: CompanyIpc) {
     },
     openWorkbench(url?: string, extras?: { workItemId?: string; sessionId?: string; cwd?: string }) {
       return ipc.invoke("company:open-workbench", url, extras);
+    },
+    openPath(path: string) {
+      return ipc.invoke("company:open-path", path) as Promise<{ ok?: boolean }>;
+    },
+    /** Open Terminal / stop / restart a local-dev command (ports allowlisted in main). */
+    runDev(input: {
+      cwd: string;
+      command: string;
+      action?: "start" | "stop" | "restart";
+      ports?: number[];
+    }) {
+      return ipc.invoke("company:run-dev", input) as Promise<{
+        ok?: boolean;
+        opened?: string;
+        stopped?: number[];
+        status?: Record<string, boolean>;
+      }>;
+    },
+    /** Probe whether local product ports (5173/8100) are listening. */
+    devStatus(input: { ports: number[] }) {
+      return ipc.invoke("company:dev-status", input) as Promise<{
+        ok?: boolean;
+        status?: Record<string, boolean>;
+      }>;
+    },
+    /**
+     * Open Figma MCP browser Allow for the work item's Cursor employee.
+     * Keeps the OAuth callback listener until the user finishes or it times out.
+     */
+    authorizeFigma(input: { companyId: string; workItemId: string }) {
+      return ipc.invoke("company:authorize-figma", input) as Promise<{
+        ok?: boolean;
+        message?: string;
+        authorizeUrl?: string;
+      }>;
     },
     getAppInfo() {
       return ipc.invoke("company:get-app-info");

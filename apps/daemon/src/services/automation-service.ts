@@ -894,11 +894,17 @@ export async function handleCreateAutomation(
   const cfg = loadConfig({ cwd: absCwd });
   assertAutomationPermission(cfg, "create", { skipConfirm: req.skipConfirm });
 
-  const automation = deps.getStore().create({
+  const store = deps.getStore();
+  const automation = store.create({
     ...req.draft,
     cwd: absCwd,
   });
-  deps.getDurable().governance.authorize(automation);
+  try {
+    deps.getDurable().governance.authorize(automation);
+  } catch (error) {
+    store.delete(automation.id);
+    throw error;
+  }
   await deps.getScheduler().reschedule(automation.id);
   return { automation };
 }

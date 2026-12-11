@@ -192,6 +192,30 @@ describe("WorkGates", () => {
     );
   });
 
+  it("allows custom-step runs to anchor on an accepted spec without a plan", () => {
+    const { gates, item, employee } = openFixture();
+    const spec = gates.upsertDraft({
+      workItemId: item.id,
+      kind: "spec",
+      content: "范围：最大化",
+      actorId: employee.id,
+    });
+    gates.acceptArtifact({ artifactId: spec.id, actorId: employee.id });
+
+    expect(() => gates.assertLinkedRunAllowed(item.id)).toThrow(/plan not accepted/);
+    expect(gates.assertLinkedRunAllowed(item.id, { allowSpecAnchor: true })).toEqual(
+      gates.getArtifact(spec.id),
+    );
+  });
+
+  it("lets a solo assignment run from the brief when no spec or plan is accepted", () => {
+    const { gates, item } = openFixture();
+    expect(gates.assertLinkedRunAllowed(item.id, { allowBriefAnchor: true })).toBeNull();
+    expect(() => gates.assertLinkedRunAllowed(item.id, { allowSpecAnchor: true })).toThrow(
+      /spec not accepted/,
+    );
+  });
+
   it("returns the accepted plan after spec and plan acceptance", () => {
     const { gates, item, employee } = openFixture();
     const spec = gates.upsertDraft({

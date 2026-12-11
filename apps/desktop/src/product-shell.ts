@@ -1,9 +1,13 @@
-import { BrowserWindow, Menu, ipcMain, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, Menu, ipcMain, shell, type MenuItemConstructorOptions } from "electron";
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { COMPANY_WINDOW_OPTIONS, resolveCompanyAssetPaths } from "@forge/company-desktop";
+import { probeDevPorts, runDevAction, runDevCommandInTerminal } from "@forge/company-desktop/run-dev";
 import { parseForgeDeepLink } from "@forge/forge-links";
 import { DAEMON_COMPANY_METHODS } from "@forge/protocol";
 import { routeForgeDeepLink } from "./product-shell-menu.js";
+
+export { probeDevPorts, runDevAction, runDevCommandInTerminal } from "@forge/company-desktop/run-dev";
 
 let companyWindow: BrowserWindow | null = null;
 
@@ -93,6 +97,10 @@ export function installProductShell(deps: ProductShellDeps): void {
   ipcMain.removeHandler("company:open-workbench");
   ipcMain.removeHandler("company:get-app-info");
   ipcMain.removeHandler("company:invoke");
+  ipcMain.removeHandler("company:open-path");
+  ipcMain.removeHandler("company:run-dev");
+  ipcMain.removeHandler("company:dev-status");
+  ipcMain.removeHandler("company:authorize-figma");
   ipcMain.removeHandler("forge:open-company");
   ipcMain.handle("company:open-workbench", (_event, url?: unknown, extras?: unknown) => {
     if (typeof url === "string" && url.length > 0) {
@@ -117,9 +125,55 @@ export function installProductShell(deps: ProductShellDeps): void {
     name: "Forge Company",
     product: "company",
   }));
+  ipcMain.handle("company:open-path", async (_event, filePath?: unknown) => {
+    const raw = String(filePath ?? "").trim();
+    if (/^https?:\/\//i.test(raw)) {
+      await shell.openExternal(raw);
+      return { ok: true };
+    }
+    const target = resolve(raw);
+    if (!target || !existsSync(target)) {
+      throw new Error(`路径不存在: ${raw}`);
+    }
+    const err = await shell.openPath(target);
+    if (err) throw new Error(err);
+    return { ok: true };
+  });
+  ipcMain.handle("company:dev-status", async (_event, payload?: unknown) => {
+    const data = payload && typeof payload === "object" ? payload as { ports?: unknown } : {};
+    const status = await probeDevPorts(data.ports);
+    return { ok: true, status };
+  });
+  ipcMain.handle("company:run-dev", async (_event, payload?: unknown) => {
+    const data = payload && typeof payload === "object"
+      ? payload as { cwd?: unknown; command?: unknown; action?: unknown; ports?: unknown }
+      : {};
+    return runDevAction({
+      action: String(data.action ?? "start"),
+      cwd: String(data.cwd ?? ""),
+      command: String(data.command ?? ""),
+      ports: data.ports,
+    });
+  });
   ipcMain.handle("company:invoke", (_event, method, params) => {
     const allowed = assertCompanyInvokeMethod(method);
     return deps.requestDaemonMethod(allowed, params);
+  });
+  ipcMain.handle("company:authorize-figma", async (_event, payload?: unknown) => {
+    const data = payload && typeof payload === "object" ? payload as {
+      companyId?: unknown;
+      workItemId?: unknown;
+    } : {};
+    const companyId = String(data.companyId ?? "").trim();
+    const workItemId = String(data.workItemId ?? "").trim();
+    if (!companyId) throw new Error("companyId required");
+    if (!workItemId) throw new Error("workItemId required");
+    // Daemon starts cursor-agent mcp login, opens the system browser, and waits
+    // for the OAuth callback (or timeout).
+    return deps.requestDaemonMethod(DAEMON_COMPANY_METHODS.FIGMA_BEGIN_AUTH, {
+      companyId,
+      workItemId,
+    });
   });
 
   const isMac = process.platform === "darwin";

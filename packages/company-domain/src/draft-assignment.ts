@@ -148,7 +148,7 @@ export function buildArtifactDraftPrompt(
     gates.length ? `质量门：${gates.join("；")}` : "",
     methods.length ? `方法论：${methods.join("；")}` : "",
     persona ? `人才包要求：\n${persona}` : "",
-    notes.length ? `这个人身上的经验：\n${notes.map((note) => `- ${note}`).join("\n")}` : "",
+    notes.length ? `这个人已经学会，写规格和计划时要遵守：\n${notes.map((note) => `- ${note}`).join("\n")}` : "",
     "不要照抄需求原文。规格要写清范围、非目标、关键流程和可判定验收标准。计划要按依赖拆成可执行步骤，并写清每步如何验收。",
     "范围和验收标准只能从需求原话推出，不要替提出人补充没提过的功能、指标或约束；确实需要的假设写进「待确认」小节，不当作既定要求。需求里点名了负责人或方案的，照原意保留。",
     "只返回 JSON 对象，不要 markdown 围栏，字段为 spec 和 plan，值是 markdown 字符串。",

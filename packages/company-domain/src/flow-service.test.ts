@@ -83,6 +83,8 @@ describe("FlowService", () => {
     expect(bad([{ id: "a", name: "A", handoff: { kind: "employee", employeeId: "emp_missing" } }, { id: "b", name: "B", handoff: { kind: "none" }, terminal: true }])).toThrow("employee not found");
     for (const template of FLOW_TEMPLATES) {
       expect(() => f.flows.createFlow({ companyId: f.company.id, name: template.name, steps: template.steps })).not.toThrow();
+      // The settings page will not save a step without an output, so templates must ship with one.
+      expect(template.steps.filter((step) => !step.terminal && !step.output?.name)).toEqual([]);
     }
   });
 

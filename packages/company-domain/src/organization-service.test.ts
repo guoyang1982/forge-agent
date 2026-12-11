@@ -75,10 +75,12 @@ describe("OrganizationService", () => {
     expect(first.map((position) => position.title)).toEqual([
       "研发负责人",
       "执行工程师",
+      "前端工程师",
       "质量负责人",
       "产品助理",
       "市场调查员",
       "设计师",
+      "高保真还原设计师",
       "增长运营",
       "客户支持",
       "财务合规",
@@ -86,7 +88,12 @@ describe("OrganizationService", () => {
     expect(org.ensureOperatingSeats(company.id).map((position) => position.id))
       .toEqual(first.map((position) => position.id));
     expect(org.tree(company.id).departments.map((department) => department.name))
-      .toEqual(expect.arrayContaining(["产品部", "工程部", "质量部", "运营部"]));
+      .toEqual(expect.arrayContaining(["产品部", "设计部", "工程部", "质量部", "运营部"]));
+    const designSeat = first.find((position) => position.title === "设计师");
+    const figmaSeat = first.find((position) => position.title === "高保真还原设计师");
+    const designDept = org.tree(company.id).departments.find((department) => department.name === "设计部");
+    expect(designSeat?.departmentId).toBe(designDept?.id);
+    expect(figmaSeat?.departmentId).toBe(designDept?.id);
   });
 
   it("leaves existing seats in place and creates only missing operating titles", () => {

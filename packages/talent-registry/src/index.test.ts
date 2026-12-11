@@ -111,6 +111,11 @@ Body`,
       "nova",
       "老周",
     ]);
+    expect(
+      extractTalentMentions(
+        "import { useVirtualizer } from '@tanstack/react-virtual';\n@Nova 实现表格",
+      ),
+    ).toEqual(["nova"]);
     const block = buildTalentSystemBlock({
       hired: {
         instanceId: "t_nova",

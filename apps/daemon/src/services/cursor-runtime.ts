@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   AgentEvent,
   RunRequest,
@@ -305,6 +308,172 @@ export async function probeCursorRuntime(cwd: string): Promise<RuntimeProbeResul
     modes: CURSOR_MODES,
     models,
   };
+}
+
+const CURSOR_DRAFT_SESSION_PREFIX = "company-cursor-draft:";
+const draftPrewarmKeys = new Set<string>();
+
+function normalizeCursorDraftModel(model?: string): string | undefined {
+  const trimmed = model?.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return undefined;
+  return trimmed;
+}
+
+function cursorDraftCwd(cwd?: string): string {
+  if (cwd?.trim()) return cwd.trim();
+  const root = join(homedir(), ".forge-agent", "cursor-draft");
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
+function cursorDraftSessionId(
+  model?: string,
+  purpose: "discussion" | "document" = "discussion",
+): string {
+  const prefix = purpose === "document" ? "company-cursor-doc:" : CURSOR_DRAFT_SESSION_PREFIX;
+  return `${prefix}${normalizeCursorDraftModel(model) ?? "auto"}`;
+}
+
+function cursorDraftRequest(options: {
+  prompt?: string;
+  model?: string;
+  cwd: string;
+}): RunRequest {
+  return {
+    message: options.prompt ?? "",
+    cwd: options.cwd,
+    runtime: {
+      provider: "cursor",
+      model: normalizeCursorDraftModel(options.model),
+      permissionMode: "ask",
+      sandboxMode: "enabled",
+    },
+  };
+}
+
+function cursorDraftRuntimeOptions(cwd: string, request: RunRequest) {
+  const binary = resolveCursorBinary();
+  if (!binary) {
+    throw new Error("未找到 cursor-agent CLI，请先安装 Cursor CLI（curl https://cursor.com/install | bash）");
+  }
+  return {
+    cwd,
+    request,
+    providerKey: "cursor" as const,
+    providerLabel: "Cursor Agent",
+    // Keep draft fingerprints distinct from full workbench ACP (no MCP, ask+sandbox).
+    acpArgsKey: `draft:${cursorAcpArgsKey(request)}`,
+    provider: {
+      binary,
+      acpArgs: toCursorAcpArgs(request),
+      clientInfo: { name: "forge-agent", version: "0.2.0" },
+    },
+    authenticateMethodId: "cursor_login",
+    shouldAuthenticate: () => !process.env.CURSOR_API_KEY,
+    buildSessionParams: (req: RunRequest) => ({
+      model: req.runtime?.model,
+      mode: "ask",
+      // Discussion drafts are text-only; skip MCP bootstrap cost.
+      mcpServers: [],
+    }),
+  };
+}
+
+/** Fire-and-forget ACP prewarm for company Cursor discussion drafts. */
+export function ensureCursorDraftPrewarm(options?: { model?: string; cwd?: string }): void {
+  if (!resolveCursorBinary()) return;
+  const cwd = cursorDraftCwd(options?.cwd);
+  const model = normalizeCursorDraftModel(options?.model);
+  const key = `${cwd}:${model ?? "auto"}`;
+  if (draftPrewarmKeys.has(key)) return;
+  draftPrewarmKeys.add(key);
+  void prewarmCursorDraftSession({ cwd, model })
+    .catch(() => {
+      draftPrewarmKeys.delete(key);
+    });
+}
+
+export async function prewarmCursorDraftSession(options?: {
+  model?: string;
+  cwd?: string;
+}): Promise<{ ok: boolean; skipped?: string }> {
+  if (!resolveCursorBinary()) return { ok: false, skipped: "binary_missing" };
+  const cwd = cursorDraftCwd(options?.cwd);
+  const model = normalizeCursorDraftModel(options?.model);
+  const request = cursorDraftRequest({ model, cwd });
+  try {
+    return await prewarmAcpRuntime(cursorDraftRuntimeOptions(cwd, request));
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Company text via warm ACP ask session (reused across turns).
+ * `discussion` = short @ replies; `document` = lifecycle step drafts (spec/plan).
+ */
+export async function generateCursorAskDraft(options: {
+  prompt: string;
+  model?: string;
+  cwd?: string;
+  timeoutMs?: number;
+  purpose?: "discussion" | "document";
+}): Promise<string> {
+  const binary = resolveCursorBinary();
+  if (!binary) {
+    throw new Error("未找到 cursor-agent CLI，请先安装 Cursor CLI（curl https://cursor.com/install | bash）");
+  }
+  const purpose = options.purpose ?? "discussion";
+  const cwd = cursorDraftCwd(options.cwd);
+  const model = normalizeCursorDraftModel(options.model);
+  const sessionId = cursorDraftSessionId(model, purpose);
+  ensureCursorDraftPrewarm({ cwd, model });
+
+  const wrapped = (
+    purpose === "document"
+      ? [
+        "你在起草公司流程中的一份交付文档。只根据下面正文作答，忽略本会话更早的内容。",
+        "不要调用工具、不要改文件。直接输出完整 Markdown 正文，不要寒暄。",
+        "",
+        options.prompt,
+      ]
+      : [
+        "你在回答公司讨论里的一条消息。只根据下面正文作答，忽略本会话更早的内容。",
+        "不要调用工具、不要改文件、不要输出思考过程。直接给出最终中文回复。",
+        "",
+        options.prompt,
+      ]
+  ).join("\n");
+  const request = cursorDraftRequest({ prompt: wrapped, model, cwd });
+  const timeoutMs = options.timeoutMs ?? (purpose === "document" ? 600_000 : 180_000);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const runtime = cursorDraftRuntimeOptions(cwd, request);
+
+  try {
+    const result = await runAcpRuntime({
+      ...runtime,
+      sessionId,
+      request,
+      signal,
+      emit: () => {},
+    });
+    const text = (result.finalText || "").trim();
+    if (!text) throw new Error(purpose === "document" ? "Cursor 交稿为空" : "Cursor 讨论回复为空");
+    return text;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/abort|timeout|超时/i.test(detail)) {
+      throw new Error(
+        purpose === "document"
+          ? `Cursor 交稿超时（>${Math.round(timeoutMs / 1000)}s），可点重试`
+          : `Cursor 讨论回复超时（>${Math.round(timeoutMs / 1000)}s）`,
+      );
+    }
+    if (CURSOR_AUTH_REQUIRED.test(detail)) {
+      throw new Error("Cursor 未登录。请先执行 cursor-agent login，或设置 CURSOR_API_KEY。");
+    }
+    throw new Error(`Cursor ${purpose === "document" ? "交稿" : "讨论回复"}失败：${detail.slice(0, 400)}`);
+  }
 }
 
 export async function runCursorRuntime(options: CursorRuntimeOptions): Promise<RunResult> {

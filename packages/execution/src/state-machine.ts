@@ -24,7 +24,8 @@ const STEP_TRANSITIONS: Record<StepState, readonly StepState[]> = {
   pending: ["runnable", "skipped", "cancelled"],
   runnable: ["running", "cancelled"],
   running: ["waiting", "succeeded", "failed", "cancelled"],
-  waiting: ["running", "failed", "cancelled"],
+  // succeeded: recovery may seal a parked wait when the agent already finished.
+  waiting: ["running", "failed", "cancelled", "succeeded"],
   succeeded: [],
   failed: [],
   skipped: [],

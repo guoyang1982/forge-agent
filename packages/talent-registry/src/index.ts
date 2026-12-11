@@ -1406,6 +1406,9 @@ export function extractTalentMentions(message: string): string[] {
   const seen = new Set<string>();
   const mentions: string[] = [];
   for (const match of message.matchAll(/@([\p{L}\p{N}_-]+)!?/gu)) {
+    // npm scoped packages look like @tanstack/react-query — not talent mentions.
+    const end = (match.index ?? 0) + match[0].length;
+    if (message[end] === "/") continue;
     const mention = normalizeMention(match[1]);
     if (!mention || seen.has(mention)) continue;
     seen.add(mention);
@@ -1431,7 +1434,10 @@ export function parseTalentAssignmentsFromMessage(
       index: match.index ?? 0,
       end: (match.index ?? 0) + match[0].length,
     }))
-    .filter((match) => byMention.has(match.mention));
+    .filter((match) => {
+      if (message[match.end] === "/") return false;
+      return byMention.has(match.mention);
+    });
 
   return matches.map((match, index) => {
     const next = matches[index + 1]?.index ?? message.length;

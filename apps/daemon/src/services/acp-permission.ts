@@ -49,17 +49,102 @@ function fallbackRejectOptionId(
   return reject?.optionId ?? options[0]?.optionId ?? null;
 }
 
+/** Keep permission banners short so authorize buttons stay on screen. */
+export function buildAcpPermissionSummary(toolCall: Record<string, unknown>): string {
+  const kind = readString(toolCall, ["kind", "type"]);
+  const title = readString(toolCall, ["title", "name"]);
+  const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
+  const command = readString(raw, ["command"]);
+  const path = readString(raw, ["path", "file_path", "filePath"]);
+  const preview = (text: string, max = 96) => {
+    const oneLine = text.replace(/\s+/g, " ").trim();
+    if (oneLine.length <= max) return oneLine;
+    return `${oneLine.slice(0, max)}…`;
+  };
+
+  // Cursor sometimes puts the whole shell script into title.
+  if (title && (title.length > 120 || /\n/.test(title) || /<<['\"]?PY/.test(title))) {
+    const label = kind && kind !== title ? kind : "Shell";
+    return `${label}: ${preview(title)}`;
+  }
+  if (title && command && command !== title) {
+    return `${preview(title, 64)}: ${preview(command)}`;
+  }
+  if (title && path) return `${preview(title, 64)}: ${path}`;
+  if (title) return preview(title, 160);
+  if (command) return `Shell: ${preview(command)}`;
+  if (path) return `ACP 工具: ${path}`;
+  if (kind) return `ACP 工具: ${kind}`;
+  return "ACP 工具需要授权";
+}
+
+/**
+ * Unattended company/automation runs should not stall on routine ACP tools.
+ * Still ask a human before commands that can wipe the machine or force-push.
+ */
+export function acpToolCallNeedsHuman(toolCall: Record<string, unknown>): boolean {
+  const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
+  const command = readString(raw, ["command"]) ?? readString(toolCall, ["title", "name"]) ?? "";
+  return isHighRiskAcpCommand(command);
+}
+
+export function isHighRiskAcpCommand(command: string): boolean {
+  const text = command.replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (
+    [
+      /\b(sudo|doas)\b/i,
+      /\bgit\s+push\b.*(?:--force|--force-with-lease|(?:^|\s)-f(?:\s|$))/i,
+      /\b(?:curl|wget)\b[^|]*\|\s*(?:ba)?sh\b/i,
+      /\b(?:mkfs|shutdown|reboot|halt|poweroff)\b/i,
+      /\bdiskutil\s+erase/i,
+      /\bdd\b.*\bof=\/dev\//i,
+      /\bchmod\s+-R\s+777\s+\//i,
+    ].some((pattern) => pattern.test(text))
+  ) {
+    return true;
+  }
+  // Recursive delete of the machine root, home, or a parent — not a project subfolder.
+  const recursiveRm = /\brm\b/.test(text) && /(?:^|\s)-[^\s]*r/.test(text);
+  if (!recursiveRm) return false;
+  return /(?:^|\s)(?:\/|\/\*|~|\$HOME|\.\.)(?:\s|$)/.test(text)
+    || /(?:^|\s)\/(?:etc|System|private|bin|usr|var)(?:\/|\s|$)/.test(text);
+}
+
+/** Prefer a one-shot allow so an unattended run does not grant session-always. */
+export function pickAcpAllowOption(
+  options: Array<{ optionId: string; name: string; kind?: string }>,
+): string | null {
+  const once = options.find(
+    (option) =>
+      option.kind === "allow_once" ||
+      /allow[-_ ]?once|允许一次/i.test(`${option.optionId} ${option.name}`),
+  );
+  if (once) return once.optionId;
+  const allow = options.find(
+    (option) =>
+      (option.kind?.includes("allow") ?? false) ||
+      /allow|允许|approve/i.test(option.name),
+  );
+  return allow?.optionId ?? null;
+}
+
 export function createAcpPermissionHandler(
   emit: (event: AgentEvent) => void,
   sessionId: string,
   signal?: AbortSignal,
+  options?: { autoApproveSafe?: boolean },
 ): AcpPermissionHandler {
   return async (params) => {
-    const id = randomUUID();
     const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
-    const options = parseAcpPermissionOptions(params.options);
-    const summary =
-      readString(toolCall, ["title", "name"]) ?? "ACP 工具需要授权";
+    const parsed = parseAcpPermissionOptions(params.options);
+    if (options?.autoApproveSafe && !acpToolCallNeedsHuman(toolCall)) {
+      const optionId = pickAcpAllowOption(parsed);
+      if (optionId) return { outcome: "selected", optionId };
+    }
+
+    const id = randomUUID();
+    const summary = buildAcpPermissionSummary(toolCall);
 
     emit({
       type: "permission_request",
@@ -68,7 +153,7 @@ export function createAcpPermissionHandler(
       kind: "acp",
       summary,
       detail: { toolCall, sessionId: params.sessionId },
-      options,
+      options: parsed,
     });
 
     const decision = await permissionService.waitForResponse(id, {
@@ -82,18 +167,13 @@ export function createAcpPermissionHandler(
     }
 
     if (!decision.approved) {
-      const rejectId = fallbackRejectOptionId(options);
+      const rejectId = fallbackRejectOptionId(parsed);
       if (rejectId) return { outcome: "selected", optionId: rejectId };
       return { outcome: "cancelled" };
     }
 
-    const allow =
-      options.find((option) => option.kind?.includes("allow")) ??
-      options.find((option) => /allow|允许|approve/i.test(option.name)) ??
-      options[0];
-    if (allow?.optionId) {
-      return { outcome: "selected", optionId: allow.optionId };
-    }
+    const allow = pickAcpAllowOption(parsed) ?? parsed[0]?.optionId;
+    if (allow) return { outcome: "selected", optionId: allow };
     return { outcome: "cancelled" };
   };
 }

@@ -313,17 +313,19 @@ describe("requirement-research executors", () => {
     ]);
   });
 
-  it("injects the assignee's talent-pack persona into each branch run", async () => {
+  it("injects the assignee's full talent pack into each branch run", async () => {
     const persona = "# 趋势研究员\n\n## 你的身份与记忆\n- 角色：市场情报分析";
     const fx = await researchExecutorFixture({
       systemPrompt: persona,
       skills: ["brainstorming"],
     });
     await fx.run("code-data-research");
-    expect(fx.personaPrompts[0]).toBe(persona);
+    expect(fx.personaPrompts[0]).toContain("人才包角色：researcher");
+    expect(fx.personaPrompts[0]).toContain("技能包：brainstorming");
+    expect(fx.personaPrompts[0]).toContain(persona);
     expect(fx.personaLabels[0]).toMatch(/研究员甲/);
     expect(fx.personaExpected[0]).toBe(true);
-    // Skills stay available via normal catalog matching; do not force-restrict.
+    // Skills are guided in persona text; catalog stays open (not force-restricted).
     expect(fx.strictTalentSkills[0]).toBeFalsy();
     expect(fx.talentSkillIds[0]).toBeUndefined();
   });

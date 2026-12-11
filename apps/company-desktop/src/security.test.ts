@@ -24,11 +24,15 @@ describe("company desktop security boundary", () => {
     });
   });
 
-  it("exposes only invoke subscribe openWorkbench getAppInfo onOpenWork", () => {
+  it("exposes only invoke subscribe openWorkbench openPath runDev devStatus authorizeFigma getAppInfo onOpenWork", () => {
     expect(Object.keys(createCompanyPreloadApi(fakeIpc()))).toEqual([
       "invoke",
       "subscribe",
       "openWorkbench",
+      "openPath",
+      "runDev",
+      "devStatus",
+      "authorizeFigma",
       "getAppInfo",
       "onOpenWork",
     ]);
@@ -78,12 +82,13 @@ describe("company renderer guardrails", () => {
     expect(css).toMatch(/--bg:\s*#f6f7f9/i);
   });
 
-  it("lays out the board, drawer, overview, projects, organization and flow settings", () => {
+  it("lays out the board, item workbench, overview, projects, organization and flow settings", () => {
     for (const page of ["board", "overview", "projects", "organization", "flows"]) {
       expect(markup).toMatch(new RegExp(`data-page="${page}"`));
       expect(markup).toMatch(new RegExp(`data-nav="${page}"`));
     }
-    expect(markup).toContain('id="drawer"');
+    expect(markup).toMatch(/data-page="item"/);
+    expect(markup).toContain('id="itemWorkbench"');
     expect(markup).toContain('id="newItemForm"');
     expect(app).toContain("company.list");
     expect(markup).toContain('id="companyChoices"');
@@ -170,13 +175,22 @@ describe("company renderer guardrails", () => {
     expect(app).toContain('showPage("newItem")');
   });
 
-  it("keeps flow switching separate from create-from-template", () => {
-    expect(markup).toContain('id="flowSelect"');
-    expect(markup).toContain('id="templateSelect"');
-    expect(markup).not.toContain('id="newFlowBtn"');
+  it("picks the flow per request and lets projects be searched", () => {
+    expect(markup).toContain('id="flowChoices"');
+    expect(markup).toContain('id="projectSearch"');
+    expect(markup).toContain('id="boardFlow"');
+    expect(app).toContain("templateId: chosen?.templateId");
+    expect(app).toContain("data-new-flow");
+  });
+
+  it("lists flows on the left and creates new ones from a template picker", () => {
+    expect(markup).toContain('id="flowList"');
+    expect(markup).toContain('id="newFlowBtn"');
+    expect(markup).toContain('id="templateChoices"');
+    expect(markup).not.toContain('id="flowSelect"');
+    expect(markup).not.toContain('id="templateSelect"');
     expect(app).toContain("selectFlowById");
     expect(app).toContain("createFlowFromTemplate");
-    expect(app).toMatch(/target\.id === "flowSelect"/);
-    expect(app).toMatch(/target\.id === "templateSelect"/);
+    expect(app).toContain("confirmLeaveFlow");
   });
 });

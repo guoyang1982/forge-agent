@@ -122,6 +122,30 @@ export class LifecycleStore {
     })();
   }
 
+  /**
+   * Small in-place edit of the waiting version (owner polish before confirm).
+   * Does not bump version or mark the prior text as returned — use returnOutput
+   * when the employee should rewrite from a new brief.
+   */
+  reviseWaitingOutput(workItemId: string, stepId: string, bodyMd: string): StepOutput {
+    const last = this.latest(workItemId, stepId);
+    if (!last || last.status !== "waiting") {
+      throw new LifecycleError("没有待确认的产出物可编辑");
+    }
+    const body = String(bodyMd ?? "");
+    if (!body.trim()) throw new LifecycleError("正文不能为空");
+    if (body.length > MAX_BODY) throw new LifecycleError(`output exceeds ${MAX_BODY} characters`);
+    const now = this.clock.now();
+    this.db
+      .prepare(
+        `UPDATE company_step_outputs
+         SET body_md = ?, source_kind = 'manual', updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(body, now, last.id);
+    return this.getOutput(last.id);
+  }
+
   /** Confirm the waiting version of a step. */
   acceptOutput(workItemId: string, stepId: string): StepOutput {
     const last = this.latest(workItemId, stepId);
@@ -129,6 +153,28 @@ export class LifecycleStore {
     this.db
       .prepare(`UPDATE company_step_outputs SET status = 'accepted', updated_at = ? WHERE id = ?`)
       .run(this.clock.now(), last.id);
+    return this.getOutput(last.id);
+  }
+
+  /**
+   * Accept the waiting version as a checkpoint and keep working in the same step
+   * (e.g. style chosen → build interactive prototype). Stores the continue note in
+   * return_reason so the next run can read it; this is not a reject.
+   */
+  continueWaitingOutput(workItemId: string, stepId: string, reason: string): StepOutput {
+    const last = this.latest(workItemId, stepId);
+    if (!last || last.status !== "waiting") {
+      throw new LifecycleError("没有待确认的产出物可继续");
+    }
+    const clean = String(reason ?? "").trim().slice(0, MAX_REASON);
+    if (!clean) throw new LifecycleError("继续要写明你的选择");
+    this.db
+      .prepare(
+        `UPDATE company_step_outputs
+         SET status = 'accepted', return_reason = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(clean, this.clock.now(), last.id);
     return this.getOutput(last.id);
   }
 

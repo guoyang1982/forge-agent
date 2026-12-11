@@ -673,7 +673,12 @@ function lookupBriefCompany(db: Database, briefId: string): string | undefined {
   return row?.companyId;
 }
 
-/** Talent-pack system prompt (人设) for the company employee on this agent profile. */
+/**
+ * Full talent pack for the company employee on this agent profile.
+ * Injected as persona context (role / skills / method / gates / system prompt).
+ * Skills stay discoverable via the normal catalog — we guide with text, not
+ * force-restrict `talentSkillIds`.
+ */
 function lookupEmployeePersonaForAgentProfile(
   db: Database,
   agentProfileId: string,
@@ -682,6 +687,9 @@ function lookupEmployeePersonaForAgentProfile(
     .prepare(
       `SELECT p.system_prompt AS systemPrompt,
               p.talent_role AS talentRole,
+              p.skills_json AS skillsJson,
+              p.methodology_json AS methodologyJson,
+              p.quality_gates_json AS qualityGatesJson,
               e.display_name AS displayName
        FROM company_employee_profiles p
        JOIN company_employees e ON e.id = p.employee_id
@@ -692,12 +700,34 @@ function lookupEmployeePersonaForAgentProfile(
     .get(agentProfileId) as {
       systemPrompt: string | null;
       talentRole: string | null;
+      skillsJson: string | null;
+      methodologyJson: string | null;
+      qualityGatesJson: string | null;
       displayName: string | null;
     } | undefined;
   if (!row) return undefined;
-  const prompt = String(row.systemPrompt || "").trim();
+  const parseList = (raw: string | null): string[] => {
+    try {
+      const value = JSON.parse(String(raw || "[]"));
+      return Array.isArray(value) ? value.map((entry) => String(entry || "").trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  };
   const name = String(row.displayName || "").trim();
   const role = String(row.talentRole || "").trim();
+  const skills = parseList(row.skillsJson);
+  const methodology = parseList(row.methodologyJson);
+  const qualityGates = parseList(row.qualityGatesJson);
+  const systemPrompt = String(row.systemPrompt || "").trim();
+  const parts = [
+    role ? `人才包角色：${role}` : "",
+    skills.length ? `技能包：${skills.join("、")}` : "",
+    qualityGates.length ? `质量门：${qualityGates.join("；")}` : "",
+    methodology.length ? `方法论：${methodology.join("；")}` : "",
+    systemPrompt ? `\n${systemPrompt}` : "",
+  ].filter(Boolean);
+  const prompt = parts.join("\n").trim();
   const label = [name, role].filter(Boolean).join(" · ") || undefined;
   return { ...(prompt ? { prompt } : {}), ...(label ? { label } : {}) };
 }

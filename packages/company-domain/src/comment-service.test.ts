@@ -62,4 +62,31 @@ describe("CommentService", () => {
     expect(f.comments.list(f.item.id).map((c) => c.body)).toEqual(["一", "二"]);
     expect(() => f.comments.add({ workItemId: f.item.id, authorKind: "human", authorId: "ceo", body: "/note   " })).toThrow("empty");
   });
+
+  it("returns the inserted comment even when the thread already has 200+ rows", () => {
+    const f = fixture();
+    for (let i = 0; i < 200; i += 1) {
+      f.comments.add({
+        workItemId: f.item.id,
+        authorKind: "human",
+        authorId: "ceo",
+        body: `历史 ${i}`,
+      });
+    }
+    const newest = f.comments.add({
+      workItemId: f.item.id,
+      authorKind: "human",
+      authorId: "ceo",
+      body: "@苏衡 改下吧",
+    });
+    expect(newest).toMatchObject({
+      body: "@苏衡 改下吧",
+      mentions: [f.su.id],
+      kind: "comment",
+    });
+    expect(newest.id).toBeTruthy();
+    const listed = f.comments.list(f.item.id);
+    expect(listed.at(-1)?.body).toBe("@苏衡 改下吧");
+    expect(listed.some((comment) => comment.body === "历史 0")).toBe(false);
+  });
 });

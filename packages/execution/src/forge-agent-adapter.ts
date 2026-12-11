@@ -31,6 +31,11 @@ export interface ForgeAgentRunFn {
 export interface ForgeAgentStepExecutorOptions {
   run: ForgeAgentRunFn;
   persistResult?: (result: RunResult, input: StepExecutionInput) => string;
+  /**
+   * On daemon restart, try to recover a finished assistant reply for this step
+   * so callers still get a succeeded outcome (and UI「结论」) instead of a silent wait.
+   */
+  recoverResult?: (input: StepExecutionInput) => RunResult | null;
   emitAgentEvent?: (
     event: AgentEvent,
     links: { runId: string; stepId: string; attemptId: string },
@@ -100,6 +105,10 @@ export function forgeAgentRunInput(request: RunRequest): RunRequest {
     channelRun: request.channelRun,
     autoApply: request.autoApply,
     companyWorkItemId: request.companyWorkItemId,
+    // Company digital-employee identity — must survive durable step serialization.
+    personaPrompt: request.personaPrompt,
+    personaLabel: request.personaLabel,
+    personaExpected: request.personaExpected,
     files: request.files,
     attachments: request.attachments,
   };
@@ -202,7 +211,17 @@ export class ForgeAgentStepExecutor implements StepExecutor {
     }
   }
 
-  async reconcile(_input: StepExecutionInput): Promise<StepOutcome | "unknown"> {
+  async reconcile(input: StepExecutionInput): Promise<StepOutcome | "unknown"> {
+    const recovered = this.options.recoverResult?.(input) ?? null;
+    const finalText = String(recovered?.finalText || "").trim();
+    if (recovered?.sessionId && finalText.length >= 20) {
+      return {
+        state: "succeeded",
+        outputRef:
+          this.options.persistResult?.(recovered, input)
+          ?? finalTextToArtifactRef(recovered.sessionId, recovered.finalText),
+      };
+    }
     return {
       state: "failed",
       error: {

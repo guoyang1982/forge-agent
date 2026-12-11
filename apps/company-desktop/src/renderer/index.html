@@ -4,11 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Forge Company</title>
-    <link rel="stylesheet" href="./styles.css?v=lifecycle-12" />
+    <link rel="stylesheet" href="./styles.css?v=lifecycle-66" />
   </head>
   <body>
     <div class="shell">
       <nav class="rail" aria-label="主导航">
+        <button type="button" class="rail-toggle" id="railToggle" title="收起/展开左侧导航" aria-label="收起左侧导航">‹</button>
         <div class="brand">
           <span class="mark" id="brandMark">F</span>
           <div>
@@ -18,6 +19,7 @@
         </div>
         <div class="nav-list">
           <button class="nav on" data-nav="overview" type="button"><span>总览</span><small id="navWaitingCount"></small></button>
+          <button class="nav" data-nav="work" type="button"><span>工作</span><small id="navWorkCount"></small></button>
           <button class="nav" data-nav="board" type="button"><span>看板</span><small id="navBoardCount"></small></button>
           <button class="nav" data-nav="projects" type="button"><span>项目</span><small id="navProjectCount"></small></button>
           <span class="nav-group">公司设置</span>
@@ -56,42 +58,74 @@
         </section>
 
 
-        <section class="page hidden" data-page="board">
-          <div class="toolbar" role="toolbar" aria-label="筛选">
-            <label class="search"><span class="sr-only">搜索工作项</span><input id="boardSearch" placeholder="搜索标题" /></label>
-            <label class="inline">项目<select id="boardProject"></select></label>
-            <button type="button" class="pill" id="mineToggle" aria-pressed="false">只看等我处理</button>
-            <button type="button" class="pill" id="doneToggle" aria-pressed="false">展开已完成</button>
-            <span class="muted small push" id="boardSummary"></span>
+        <section class="page hidden" data-page="work">
+          <div class="board-bar">
+            <div class="board-bar-main" role="toolbar" aria-label="工作筛选">
+              <div class="board-scope">
+                <label class="board-field">项目<select id="workProject"></select></label>
+              </div>
+            </div>
+            <div class="board-bar-meta">
+              <span id="workSummary" class="board-count"></span>
+              <span class="board-hint">按当前状态汇总全部流程里的任务。流程模板仍在「看板 / 流程设置」。</span>
+            </div>
           </div>
           <div class="board-wrap">
-            <div class="board-scroll"><div class="board" id="board"></div></div>
-            <aside class="drawer hidden" id="drawer" aria-label="工作项详情"></aside>
+            <div class="board-scroll"><div class="work-board" id="workBoard"></div></div>
           </div>
         </section>
 
+        <section class="page hidden" data-page="board">
+          <div class="board-bar">
+            <div class="board-bar-main" role="toolbar" aria-label="筛选">
+              <div class="board-scope">
+                <label class="board-field">项目<select id="boardProject"></select></label>
+                <label class="board-field" id="boardFlowField">流程<select id="boardFlow"></select></label>
+              </div>
+              <div class="board-tools">
+                <label class="board-search"><span class="sr-only">搜索工作项</span><input id="boardSearch" placeholder="搜索标题" /></label>
+              </div>
+            </div>
+            <div class="board-bar-meta">
+              <span id="boardSummary" class="board-count"></span>
+              <span class="board-hint">拖到下一列推进；拖回更早的列可重做，需写原因</span>
+            </div>
+          </div>
+          <div class="board-wrap">
+            <div class="board-scroll"><div class="board" id="board"></div></div>
+          </div>
+        </section>
+
+        <section class="page hidden" data-page="item">
+          <div class="item-workbench" id="itemWorkbench" aria-label="工作项工作台"></div>
+        </section>
+
         <section class="page hidden" data-page="newItem">
-          <form id="newItemForm" class="card new-item" aria-label="登记新想法">
-            <div class="row wrap">
-              <label class="grow">想做什么？一句话说清问题和想要的结果
-                <input name="title" required maxlength="200" placeholder="例如：社区团购的团长工具值不值得做？" />
-              </label>
-              <label class="w-220">项目<select name="projectId" id="newItemProject"></select></label>
-            </div>
-            <fieldset class="choice-group">
-              <legend>从哪一步开始</legend>
-              <div class="choices" id="startChoices"></div>
-            </fieldset>
-            <div class="row wrap" id="researchFields">
-              <label class="grow">目标用户（调研用）<input name="targetUser" maxlength="200" placeholder="例如：小学生家长" /></label>
-            </div>
-            <label>附资料（可选）：文件名、链接或一句备注，多条用逗号分开
-              <input name="materials" maxlength="2000" placeholder="例如：家长访谈记录.docx, 竞品官网链接" />
-            </label>
-            <div class="row">
-              <button class="btn primary" type="submit">登记</button>
+          <form id="newItemForm" class="new-item" aria-label="新需求">
+            <section class="card ni-section">
+              <header class="ni-head"><span class="ni-num">1</span><div><h2>要做什么</h2><p class="muted small">一句话说清问题和想要的结果，员工照着这句话开工。</p></div></header>
+              <div class="ni-what">
+                <label>项目<select name="projectId" id="newItemProject"></select></label>
+                <label>需求<input class="ni-title" name="title" required maxlength="200" placeholder="例如：首页「常用地点」点了没反应，要能选中" /></label>
+              </div>
+            </section>
+            <section class="card ni-section">
+              <header class="ni-head"><span class="ni-num">2</span><div><h2>这次怎么做</h2><p class="muted small">按改动大小选。拿不准就用项目默认。</p></div></header>
+              <div class="ni-flows" id="flowChoices" role="radiogroup" aria-label="这次怎么做"></div>
+              <div class="ni-start" id="startGroup">
+                <span class="field-label">从哪一步开始</span>
+                <div class="ni-segs" id="startChoices" role="radiogroup" aria-label="从哪一步开始"></div>
+              </div>
+            </section>
+            <section class="card ni-section">
+              <header class="ni-head"><span class="ni-num">3</span><div><h2>补充资料 <small class="ni-optional">可选</small></h2><p class="muted small">文件名、链接或一句备注，多条用逗号分开。会一起交给负责的员工。</p></div></header>
+              <label id="researchFields">目标用户（调研用）<input name="targetUser" maxlength="200" placeholder="例如：小学生家长" /></label>
+              <label>资料<input name="materials" maxlength="2000" placeholder="例如：家长访谈记录.docx, 竞品官网链接" /></label>
+            </section>
+            <div class="ni-foot">
+              <span class="ni-summary" id="newItemHint"></span>
               <button class="btn ghost" type="button" id="cancelNewItem">返回</button>
-              <span class="muted small" id="newItemHint"></span>
+              <button class="btn primary" type="submit">登记</button>
             </div>
           </form>
         </section>
@@ -105,7 +139,7 @@
           <section class="card">
             <h2>员工</h2>
             <div class="table-wrap"><table class="table" id="employeeTable"></table></div>
-            <p class="muted small">通过率来自审批与验收记录；打回会记在当时负责那一步的人身上。</p>
+            <p class="muted small">负责中 / 执行中按当前负责人；执行次数为该员工发起的 run 数；通过率 = 确认 /（确认 + 打回），记在当时负责那一步的人身上。</p>
           </section>
         </section>
 
@@ -119,6 +153,25 @@
           </div>
 
           <div class="org-panel" data-org-panel="people">
+            <form id="workAssignForm" class="work-assign hidden">
+              <h2 id="workAssignTitle">安排一件事</h2>
+              <p class="muted small" id="workAssignWho"></p>
+              <input type="hidden" name="employeeId" />
+              <div class="work-assign-grid">
+                <label>放在哪个项目<select name="projectId" required></select></label>
+                <label class="work-loop-field hidden">多久做一次<select name="every">
+                  <option value="daily">每天早上 9 点</option>
+                  <option value="hourly">每小时</option>
+                  <option value="weekly">每周一早上 9 点</option>
+                </select></label>
+                <label class="span">要做的事<input name="title" required maxlength="200" placeholder="例如：看一下接口是否正常，给出结论" /></label>
+                <label class="span">补充交代<textarea name="brief" maxlength="2000" rows="3" placeholder="做到什么程度、有什么要注意的"></textarea></label>
+              </div>
+              <div class="work-assign-actions">
+                <button class="btn ghost" type="button" data-work-assign-cancel>取消</button>
+                <button class="btn primary" type="submit" id="workAssignSubmit">交给他</button>
+              </div>
+            </form>
             <div class="org-people">
               <div class="dept-grid" id="departments"></div>
               <aside class="card org-side hidden" id="employeeEditor" aria-label="编辑员工">
@@ -127,6 +180,7 @@
                   <button class="btn ghost" type="button" id="cancelEditEmployee">关闭</button>
                 </div>
                 <p class="muted small" id="employeeEditorMeta"></p>
+                <div id="employeeMemory" class="employee-memory hidden"></div>
                 <form id="bindForm" class="stack">
                   <div class="row wrap">
                     <label class="grow">部门<select name="departmentId" id="bindDepartment" required></select></label>
@@ -136,9 +190,15 @@
                       <option value="2" selected>L2</option>
                     </select></label>
                   </div>
+                  <label>人才包<select name="talentTemplateId" id="bindTalent" required></select></label>
                   <div class="row wrap">
-                    <label class="grow">人才包<select name="talentTemplateId" id="bindTalent" required></select></label>
-                    <label class="grow">模型<select name="modelProfileId" id="bindModel"><option value="">默认模型</option></select></label>
+                    <label class="grow">运行时<select name="runtimeProvider" id="bindRuntime">
+                      <option value="forge">Forge 模型</option>
+                      <option value="cursor">Cursor</option>
+                      <option value="codex">Codex</option>
+                      <option value="claude">Claude Code</option>
+                    </select></label>
+                    <label class="grow" id="bindModelField">模型<select name="modelProfileId" id="bindModel"><option value="">默认模型</option></select></label>
                   </div>
                   <div>
                     <span class="field-label">技能</span>
@@ -167,9 +227,15 @@
                     <label class="grow">姓名<input name="displayName" required maxlength="40" placeholder="例如：苏衡" /></label>
                     <label class="grow">岗位<select name="positionId" id="hirePosition" required></select></label>
                   </div>
+                  <label>人才包<select name="talentTemplateId" id="hireTalent" required></select></label>
                   <div class="row wrap">
-                    <label class="grow">人才包<select name="talentTemplateId" id="hireTalent" required></select></label>
-                    <label class="grow">模型<select name="modelProfileId" id="hireModel"><option value="">默认模型</option></select></label>
+                    <label class="grow">运行时<select name="runtimeProvider" id="hireRuntime">
+                      <option value="forge">Forge 模型</option>
+                      <option value="cursor">Cursor</option>
+                      <option value="codex">Codex</option>
+                      <option value="claude">Claude Code</option>
+                    </select></label>
+                    <label class="grow" id="hireModelField">模型<select name="modelProfileId" id="hireModel"><option value="">默认模型</option></select></label>
                   </div>
                   <label>自主级别<select name="autonomyLevel" id="hireAutonomy">
                     <option value="0">L0 · 不自动落盘</option>
@@ -210,48 +276,85 @@
         </section>
 
         <section class="page hidden" data-page="projects">
-          <form id="projectForm" class="card project-create" aria-label="新建项目">
+          <div class="toolbar" role="toolbar" aria-label="项目">
+            <label class="search"><span class="sr-only">搜索项目</span><input id="projectSearch" placeholder="搜索项目" /></label>
+            <span class="muted small push" id="projectSummary"></span>
+            <button type="button" class="btn primary" id="newProjectBtn">+ 新建项目</button>
+          </div>
+          <form id="projectForm" class="card project-create hidden" aria-label="新建项目">
             <h2>新建项目</h2>
             <div class="row wrap">
               <label class="grow">项目名称<input name="title" required maxlength="80" placeholder="例如：WarmGo 常用地点" /></label>
-              <label class="w-220">流程<select name="flowId" id="newProjectFlow"></select></label>
               <label class="grow">工作目录<select name="workspaceId" id="newProjectWorkspace"></select></label>
-              <button class="btn primary" type="submit">新建项目</button>
+              <label class="w-220">默认流程<select name="flowId" id="newProjectFlow"></select></label>
             </div>
-            <p class="muted small">工作目录是员工写代码、存产出的地方，也可以建好后再绑。建好后直接登记第一个想法。</p>
+            <p class="muted small">工作目录是员工改代码、存产出的地方，通常就是这个产品的代码仓库。默认流程是新需求默认走的步骤，提需求时还能按这次的大小另选。</p>
+            <div class="row">
+              <button class="btn primary" type="submit">新建项目</button>
+              <button class="btn ghost" type="button" id="cancelNewProject">取消</button>
+            </div>
           </form>
           <div class="project-grid" id="projectList"></div>
         </section>
 
         <section class="page hidden" data-page="flows">
-          <div class="toolbar flow-toolbar">
-            <label class="inline">当前流程<select id="flowSelect"></select></label>
-            <input id="flowName" maxlength="60" placeholder="流程名称" aria-label="流程名称" />
-            <select id="templateSelect" aria-label="从模板新建">
-              <option value="">+ 从模板新建…</option>
-            </select>
-            <span class="push"></span>
-            <button type="button" class="btn primary" id="saveFlowBtn">保存</button>
-          </div>
-          <section class="card flow-strip">
-            <div class="flow-row-wrap"><div class="flow-row" id="flowNodes"></div></div>
-          </section>
-          <div class="flow-workspace">
-            <section class="card" id="stepEditor"></section>
-            <aside class="stack flow-side">
-              <section class="card" id="flowIssues"></section>
-              <section class="card">
-                <h2>使用中的项目</h2>
-                <div id="flowProjects" class="list"></div>
+          <div class="flows-layout">
+            <aside class="card flow-library" aria-label="流程列表">
+              <div class="row flow-library-head"><h2>流程</h2><button type="button" class="btn sm primary" id="newFlowBtn">+ 新建</button></div>
+              <div class="flow-list" id="flowList"></div>
+              <p class="muted small">每条需求提的时候选一套流程；项目只记一个默认的。</p>
+            </aside>
+            <div class="flow-main">
+              <section class="card flow-create hidden" id="flowCreate" aria-label="新建流程">
+                <div class="row flow-library-head"><h2>新建流程：从哪套开始</h2><button type="button" class="btn ghost sm" id="cancelFlowCreate">取消</button></div>
+                <p class="muted small">先挑一套接近的模板，建好后可以改名、增删步骤、换负责人。</p>
+                <div class="ni-flows" id="templateChoices"></div>
               </section>
+              <div class="flow-editor" id="flowEditor">
+                <header class="card flow-head">
+                  <label class="flow-name-field"><span class="flow-name-tag">流程名称</span><input id="flowName" maxlength="60" placeholder="给这套流程起个名字" title="点击改名。切换其他流程请在左边列表里点" /><span class="flow-name-pen" aria-hidden="true">✎ 改名</span></label>
+                  <span class="flow-state" id="flowState"></span>
+                  <button type="button" class="btn ghost" id="discardFlowBtn">放弃修改</button>
+                  <button type="button" class="btn primary" id="saveFlowBtn">保存</button>
+                </header>
+                <section class="card flow-strip">
+                  <div class="flow-strip-head"><h2>步骤</h2><span class="muted small">从左到右依次走。点一步在下面改设置；选中的步骤右上角可以前移、后移、删除；点两步中间的 + 插一步。</span></div>
+                  <div class="flow-row-wrap"><div class="flow-row" id="flowNodes"></div></div>
+                </section>
+                <div class="flow-workspace">
+                  <section class="card" id="stepEditor"></section>
+                  <aside class="stack flow-side">
+                    <section class="card" id="flowIssues"></section>
+                    <section class="card">
+                      <h2>设为默认的项目</h2>
+                      <p class="muted small">这些项目里提新需求时，默认选这套流程。</p>
+                      <div id="flowProjects" class="list"></div>
+                    </section>
+                  </aside>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
             </aside>
           </div>
         </section>
       </main>
     </div>
     <div id="reader" class="reader hidden" role="dialog" aria-modal="true" aria-labelledby="readerTitle"></div>
+    <div id="rewindModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rewindTitle">
+      <form id="rewindForm" class="modal-card">
+        <h2 id="rewindTitle">退回并重新开跑</h2>
+        <p id="rewindHint" class="hint">写下原因，会写进下一步的执行指令。</p>
+        <label>退回原因<textarea id="rewindReason" name="reason" maxlength="2000" rows="4" required placeholder="例如：方案方向不对，需要重做技术方案"></textarea></label>
+        <div class="item-edit-actions">
+          <button type="submit" class="btn primary">确认退回</button>
+          <button type="button" class="btn" id="rewindCancel">取消</button>
+        </div>
+      </form>
+    </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     <script src="./markdown-preview.bundle.js?v=lifecycle-1"></script>
-    <script src="./app.js?v=lifecycle-13"></script>
+    <script src="./app.js?v=lifecycle-58"></script>
   </body>
 </html>

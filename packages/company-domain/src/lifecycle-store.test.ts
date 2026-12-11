@@ -59,6 +59,26 @@ describe("LifecycleStore", () => {
     expect(f.lifecycle.listOutputs(f.item.id).map((o) => [o.version, o.status])).toEqual([[1, "returned"], [2, "accepted"]]);
   });
 
+  it("continues from a waiting output as an accepted checkpoint with a note", () => {
+    const f = fixture();
+    const base = { companyId: f.company.id, workItemId: f.item.id, stepId: "spec", stepSeq: 3, sourceKind: "artifact" as const, createdBy: f.owner.id, title: "UI设计稿" };
+    f.lifecycle.addOutput({ ...base, status: "waiting", bodyMd: "## 风格方案\nA/B" });
+    const continued = f.lifecycle.continueWaitingOutput(f.item.id, "spec", "  选风格 A ");
+    expect(continued).toMatchObject({ version: 1, status: "accepted", returnReason: "选风格 A" });
+    expect(() => f.lifecycle.continueWaitingOutput(f.item.id, "spec", "再选")).toThrow(/没有待确认/);
+    expect(() => f.lifecycle.continueWaitingOutput(f.item.id, "plan", "x")).toThrow(/没有待确认/);
+  });
+
+  it("revises waiting output in place without bumping version", () => {
+    const f = fixture();
+    const base = { companyId: f.company.id, workItemId: f.item.id, stepId: "spec", stepSeq: 3, sourceKind: "artifact" as const, createdBy: f.owner.id, title: "需求文档" };
+    f.lifecycle.addOutput({ ...base, status: "waiting", bodyMd: "## 背景\nv1" });
+    const edited = f.lifecycle.reviseWaitingOutput(f.item.id, "spec", "## 背景\nv1 小改");
+    expect(edited).toMatchObject({ version: 1, status: "waiting", bodyMd: "## 背景\nv1 小改", sourceKind: "manual" });
+    expect(f.lifecycle.listOutputs(f.item.id)).toHaveLength(1);
+    expect(() => f.lifecycle.reviseWaitingOutput(f.item.id, "plan", "x")).toThrow(/没有待确认/);
+  });
+
   it("supersedes a still-waiting version when a new one is handed in", () => {
     const f = fixture();
     const base = { companyId: f.company.id, workItemId: f.item.id, stepId: "plan", stepSeq: 4, sourceKind: "artifact" as const, createdBy: f.owner.id, title: "技术方案" };

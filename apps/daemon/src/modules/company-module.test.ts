@@ -195,6 +195,7 @@ describe("company module", () => {
       "产品助理",
       "市场调查员",
       "设计师",
+      "高保真还原设计师",
       "增长运营",
       "客户支持",
       "财务合规",
@@ -206,6 +207,7 @@ describe("company module", () => {
       "乔麦",
       "闻启",
       "顾言",
+      "温砚",
       "韩舟",
       "叶宁",
       "沈律",
@@ -621,6 +623,65 @@ describe("company module", () => {
     expect(bound.workspaces).toEqual([
       { workspaceId: "automation-workspace:docs", mode: "write", isDefault: true },
     ]);
+  });
+
+  it("rebinds already-granted automation workspaces not listed in ui.projects", async () => {
+    const { router, company, store } = companyRouterFixture({
+      projects: [{ id: "p-keep", name: "keep", cwd: "/tmp/keep-app" }],
+    });
+    const created = company.companies.create({ name: "曜石" });
+    const department = company.org.createDepartment({
+      companyId: created.id,
+      name: "产品部",
+    });
+    const template = company.org.createPositionTemplate({
+      companyId: created.id,
+      name: "Designer",
+      charter: "Design",
+    });
+    const position = company.org.createPosition({
+      companyId: created.id,
+      departmentId: department.id,
+      templateId: template.id,
+      title: "设计师",
+    });
+    const hired = company.org.hire({
+      companyId: created.id,
+      displayName: "顾言",
+      positionId: position.id,
+      autonomyLevel: 2,
+    });
+    store.db.exec(`
+      INSERT INTO core_workspaces (
+        id, root_path, canonical_root_path, label, created_at, updated_at
+      ) VALUES (
+        'automation-workspace:orphan',
+        '/tmp/orphan-log-monitor',
+        '/tmp/orphan-log-monitor',
+        'Automation orphan',
+        '2026-09-09T09:00:00.000Z',
+        '2026-09-09T09:00:00.000Z'
+      );
+    `);
+
+    const bound = await router.handleUntyped(
+      "company.employees.bind",
+      {
+        companyId: created.id,
+        employeeId: hired.id,
+        talentTemplateId: "design-ui-designer",
+        modelProfileId: "cursor:auto",
+        workspaces: [
+          { workspaceId: "automation-workspace:orphan", mode: "write", isDefault: true },
+        ],
+      },
+      rpcContext(),
+    ) as { workspaces: Array<{ workspaceId: string }>; profile?: { modelProfileId?: string } };
+
+    expect(bound.workspaces).toEqual([
+      { workspaceId: "automation-workspace:orphan", mode: "write", isDefault: true },
+    ]);
+    expect(bound.profile?.modelProfileId).toBe("cursor:auto");
   });
 
   it("lists current workbench projects instead of removed session folders", async () => {
@@ -1086,7 +1147,7 @@ describe("company module", () => {
     ).toEqual([
       {
         kind: "lesson",
-        content: "验收通过：Ship module。Acceptance checks passed",
+        content: "「Ship module」Acceptance checks passed",
       },
     ]);
   });
@@ -1222,7 +1283,7 @@ describe("company module", () => {
     ).toEqual([
       {
         kind: "gate",
-        content: "验收驳回：Missing acceptance evidence",
+        content: "「Ship module」Missing acceptance evidence",
       },
     ]);
   });
@@ -1276,7 +1337,16 @@ describe("company module", () => {
         cwd: "/tmp/forge-app",
         autoApply: true,
         companyWorkItemId: workItem.id,
-        automationRun: { name: workItem.title },
+        personaExpected: true,
+        automationRun: {
+          name: workItem.title,
+          preview: expect.stringContaining(workItem.title),
+        },
+      }),
+    );
+    expect(run?.spec.steps[0]?.input).toEqual(
+      expect.objectContaining({
+        personaLabel: expect.stringMatching(assignee.displayName),
       }),
     );
   });

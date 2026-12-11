@@ -91,7 +91,8 @@ export const MARKET_RESEARCHER_CHARTER =
   "负责市场、竞品与可行性调研，输出可验证结论。无实现权、无发布权。";
 
 export const OPERATING_DEPARTMENTS = [
-  { name: "产品部", match: /产品|市场|研究|设计/ },
+  { name: "产品部", match: /产品|市场|研究/ },
+  { name: "设计部", match: /设计/ },
   { name: "工程部", match: /工程|研发|开发|技术/ },
   { name: "质量部", match: /质量|测试|审查/ },
   { name: "运营部", match: /运营|增长|客服|财务|支持/ },
@@ -108,8 +109,14 @@ export const OPERATING_SEATS = [
   {
     title: "执行工程师",
     department: "工程部",
-    charter: "负责实现与改动。按已接受规格执行，无发布权。",
+    charter: "负责后端与全栈实现、API/数据与联调。按已接受规格与任务拆分执行，无发布权。",
     talentTemplateId: "engineering-senior-developer",
+  },
+  {
+    title: "前端工程师",
+    department: "工程部",
+    charter: "负责 Web/客户端界面实现与对接 API。按已接受规格、UI 与任务拆分执行，无发布权。",
+    talentTemplateId: "engineering-frontend-developer",
   },
   {
     title: "质量负责人",
@@ -131,9 +138,15 @@ export const OPERATING_SEATS = [
   },
   {
     title: "设计师",
-    department: "产品部",
-    charter: "负责交互与界面方案。无实现权、无发布权。",
+    department: "设计部",
+    charter: "负责交互与界面方案（标准 HTML 原型）。无实现权、无发布权。",
     talentTemplateId: "design-ui-designer",
+  },
+  {
+    title: "高保真还原设计师",
+    department: "设计部",
+    charter: "负责先交可点 HTML 验证交互，再导入 Figma 定稿并挂 Prototype；前端用 Dev Mode + Prototype。无实现权、无发布权。",
+    talentTemplateId: "design-ui-figma-restorer",
   },
   {
     title: "增长运营",
@@ -728,7 +741,7 @@ export class OrganizationService {
       workspacesByEmployee.set(grant.employeeId, list);
     }
 
-    const memoriesByEmployee = listRecentEmployeeMemories(this.db, companyId);
+    const memoriesByEmployee = listRecentEmployeeMemories(this.db, companyId, 8);
     return {
       departments,
       positions,
