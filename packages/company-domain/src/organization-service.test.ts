@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ForgeStore } from "@forge/store";
 import { afterEach, describe, expect, it } from "vitest";
-import { CompanyService, OrganizationService } from "./index.js";
+import { CompanyService, OPERATING_SEATS, OrganizationService } from "./index.js";
 
 const migrationsDir = join(import.meta.dirname, "..", "..", "..", "migrations");
 const fixtureRoots: string[] = [];
@@ -295,6 +295,29 @@ describe("OrganizationService", () => {
     expect(rehire.employment.positionId).toBe(engineer.id);
   });
 
+  it("gives 增长运营 conditional publish charter", () => {
+    const seat = OPERATING_SEATS.find((entry) => entry.title === "增长运营");
+    expect(seat?.charter).toBe(
+      "负责获客、渠道与增长实验。有条件发布权（须负责人确认后经连接器发布），无付款权。",
+    );
+  });
+
+  it("syncs legacy 增长运营 template charter on ensureOperatingSeats", () => {
+    const { companies, org, db } = openServices();
+    const company = companies.create({ name: "曜石" });
+    org.ensureOperatingSeats(company.id);
+    db.prepare(
+      `UPDATE company_position_templates SET charter = ? WHERE company_id = ? AND name = ?`,
+    ).run("负责获客、渠道与增长实验。无发布权、无付款权。", company.id, "增长运营");
+    org.ensureOperatingSeats(company.id);
+    const row = db
+      .prepare(
+        `SELECT charter FROM company_position_templates WHERE company_id = ? AND name = ?`,
+      )
+      .get(company.id, "增长运营") as { charter: string };
+    expect(row.charter).toContain("有条件发布权");
+  });
+
   it("rejects opening a seat outside the operating catalog", () => {
     const { companies, org } = openServices();
     const company = companies.create({ name: "曜石" });
@@ -312,6 +335,7 @@ describe("OrganizationService", () => {
 function openServices(): {
   companies: CompanyService;
   org: OrganizationService;
+  db: ForgeStore["db"];
 } {
   const root = mkdtempSync(join(tmpdir(), "forge-company-domain-"));
   fixtureRoots.push(root);
@@ -324,5 +348,6 @@ function openServices(): {
   return {
     companies: new CompanyService(store.db, clock),
     org: new OrganizationService(store.db, clock),
+    db: store.db,
   };
 }
