@@ -85,7 +85,7 @@ export function buildReviewPreviewPrompt(input: {
     gates.length ? `质量门：${gates.join("；")}` : "",
     methods.length ? `方法论：${methods.join("；")}` : "",
     persona ? `人才包要求：\n${persona}` : "",
-    notes.length ? `这个人身上的经验：\n${notes.map((note) => `- ${note}`).join("\n")}` : "",
+    notes.length ? `沿用这个人已经学会的规矩来验收：\n${notes.map((note) => `- ${note}`).join("\n")}` : "",
     isResearch
       ? "这份工作是调研。验收对象是已经产出的调研报告与证据，不是执行前的计划有没有把每个字段写全。计划只作对照，交付物已补齐的缺口不要再当成驳回理由。"
       : "对照规格、计划和这次执行成果判断是否可建议通过。不要改文件。",

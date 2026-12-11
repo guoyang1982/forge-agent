@@ -204,7 +204,7 @@ describe("draft assignment", () => {
         return '{"spec":"还原","plan":"先复现"}';
       },
     });
-    expect(prompt).toContain("这个人身上的经验");
+    expect(prompt).toContain("这个人已经学会，写规格和计划时要遵守");
     expect(prompt).toContain("驳回：还原比例仍错");
   });
 });

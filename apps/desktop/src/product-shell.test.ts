@@ -30,6 +30,7 @@ describe("product shell desktop build", () => {
     const compiledShell = readFileSync(join(distDir, "product-shell.js"), "utf8");
     const compiledMain = readFileSync(join(distDir, "main.js"), "utf8");
     expect(compiledShell).toContain('ipcMain.handle("company:invoke"');
+    expect(compiledShell).toContain('ipcMain.handle("company:run-dev"');
     expect(compiledMain).toContain("requestDaemonMethod");
   });
 

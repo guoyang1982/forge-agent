@@ -17,11 +17,73 @@ import { PolicyEngine, type ApprovalService } from "@forge/policy";
 import type { BudgetLedgerService } from "@forge/usage-ledger";
 import { WorkspaceLeaseService } from "@forge/workspace";
 import { EventStore, OutboxDispatcher } from "@forge/event-store";
-import type { AgentEvent, EventEnvelope } from "@forge/protocol";
+import type { AgentEvent, ChatContent, EventEnvelope, RunResult } from "@forge/protocol";
+import { plainTextFromChatContent } from "@forge/protocol";
+import type { StepExecutionInput } from "@forge/execution";
+import type { Database } from "@forge/store";
 import { createProductionEventSink } from "./core-event-sink.js";
 import { getCompanyWorkflowCapabilities } from "./company-workflow-capabilities.js";
 import { persistForgeRunResult } from "./forge-run-results.js";
 import { createRequirementResearchExecutors } from "./company-workflow-executors.js";
+
+/** Best-effort: last assistant message for a forge.agent step after daemon restart. */
+export function recoverForgeAgentResultFromDb(
+  db: Database,
+  input: StepExecutionInput,
+): RunResult | null {
+  const stepInput = input.input && typeof input.input === "object"
+    ? input.input as { sessionId?: unknown }
+    : {};
+  let sessionId = typeof stepInput.sessionId === "string" ? stepInput.sessionId.trim() : "";
+  if (!sessionId) {
+    // Live agent events carry sessionId even when step input never got one.
+    const row = db
+      .prepare(
+        `SELECT envelope_json AS envelope
+         FROM core_events
+         WHERE run_id = ? AND event_type = 'agent.event'
+           AND envelope_json LIKE '%"sessionId":"%'
+         ORDER BY sequence DESC
+         LIMIT 1`,
+      )
+      .get(input.runId) as { envelope?: string } | undefined;
+    if (row?.envelope) {
+      try {
+        const env = JSON.parse(row.envelope) as { data?: { sessionId?: string } };
+        sessionId = String(env.data?.sessionId || "").trim();
+      } catch {
+        sessionId = "";
+      }
+    }
+  }
+  if (!sessionId) return null;
+  const rows = db
+    .prepare(
+      `SELECT role, content FROM messages
+       WHERE session_id = ?
+       ORDER BY rowid DESC
+       LIMIT 12`,
+    )
+    .all(sessionId) as Array<{ role: string; content: string }>;
+  for (const row of rows) {
+    if (row.role !== "assistant") continue;
+    let payload: unknown = row.content;
+    try {
+      payload = JSON.parse(row.content);
+    } catch {
+      /* plain */
+    }
+    const chatContent: ChatContent | undefined =
+      payload && typeof payload === "object" && "content" in payload
+        ? (payload as { content: ChatContent }).content
+        : typeof payload === "string"
+          ? payload
+          : undefined;
+    const text = plainTextFromChatContent(chatContent).trim();
+    if (text.length >= 20) return { sessionId, finalText: text };
+  }
+  return null;
+}
 
 export interface CoreEventDeliveryFailure {
   event: EventEnvelope;
@@ -106,6 +168,7 @@ export function createProductionExecutionComposition(
       },
       run: options.run,
       persistResult: (result) => persistForgeRunResult(options.db, result),
+      recoverResult: (input) => recoverForgeAgentResultFromDb(options.db, input),
       unattendedFromRun: (runId) => {
         const companyWorkItemId = executionStore.getRun(runId)?.spec.policyContext?.companyWorkItemId;
         return typeof companyWorkItemId === "string" ? { companyWorkItemId } : undefined;

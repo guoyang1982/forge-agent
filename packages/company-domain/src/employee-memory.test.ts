@@ -5,8 +5,11 @@ import { ForgeStore } from "@forge/store";
 import { afterEach, describe, expect, it } from "vitest";
 import { CompanyService } from "./company-service.js";
 import {
+  practiceNote,
   recallEmployeeMemories,
+  recallEmployeePractice,
   rememberEmployeeMemory,
+  rememberEmployeePractice,
 } from "./employee-memory.js";
 import { OrganizationService } from "./organization-service.js";
 
@@ -51,6 +54,45 @@ describe("employee memory", () => {
     ]);
     expect(recallEmployeeMemories(db, companyId, reviewer.id).map((row) => row.content))
       .toEqual(["验收时先看移动端还原"]);
+  });
+
+  it("turns a repeated correction into a standing rule and recalls it as something to apply", () => {
+    const { db, companyId, assignee } = openEmployees();
+    let tick = 0;
+    const moving = { now: () => new Date(Date.UTC(2026, 8, 11, 4, 0, tick++)).toISOString() };
+    expect(rememberEmployeePractice(db, moving, {
+      companyId,
+      employeeId: assignee.id,
+      kind: "lesson",
+      content: practiceNote("需求", "通过"),
+    })).toBeNull();
+    rememberEmployeePractice(db, moving, {
+      companyId,
+      employeeId: assignee.id,
+      kind: "gate",
+      content: practiceNote("需求", "验收标准要写成可检查的"),
+      sourceWorkItemId: "work_1",
+    });
+    rememberEmployeePractice(db, moving, {
+      companyId,
+      employeeId: assignee.id,
+      kind: "gate",
+      content: practiceNote("方案", "验收标准要写成可检查的"),
+      sourceWorkItemId: "work_2",
+    });
+    rememberEmployeePractice(db, moving, {
+      companyId,
+      employeeId: assignee.id,
+      kind: "lesson",
+      content: practiceNote("开发", "先交可运行入口再写说明"),
+    });
+
+    expect(recallEmployeeMemories(db, companyId, assignee.id, 10).map((row) => row.kind))
+      .toEqual(["lesson", "standing"]);
+    expect(recallEmployeePractice(db, companyId, assignee.id)).toEqual([
+      "一直要遵守：「方案」验收标准要写成可检查的",
+      "上次这样做通过了：「开发」先交可运行入口再写说明",
+    ]);
   });
 });
 

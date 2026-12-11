@@ -6465,10 +6465,24 @@ textarea {
   align-items: center;
   gap: 10px 14px;
   min-height: 92px;
+  max-height: min(36vh, 240px);
   padding: 14px 16px;
   border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+
+.network-permission-card.is-acp,
+.network-permission-card.is-command {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.network-permission-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 
 .network-permission-card p {
@@ -6476,6 +6490,17 @@ textarea {
   flex: 1 1 220px;
   font-size: 13px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.network-permission-card.is-acp > .network-permission-body > p,
+.network-permission-card.is-command > p {
+  flex: 0 1 auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
 .network-permission-meta {
@@ -6489,10 +6514,17 @@ textarea {
   gap: 8px;
   flex: 0 0 auto;
   flex-wrap: wrap;
+  align-self: flex-end;
+  position: sticky;
+  bottom: 0;
+  padding-top: 4px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
 }
 
 .network-permission-cmd {
   margin: 2px 0 4px;
+  max-height: 4.5em;
+  overflow: auto;
 }
 
 .network-permission-cmd code {
@@ -6943,8 +6975,9 @@ textarea {
 .modified-files-list {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
 }
 
 .generated-images-list {
@@ -7002,34 +7035,36 @@ textarea {
 }
 
 .run-files-changed-bar {
-  width: fit-content;
-  max-width: 100%;
+  width: 100%;
+  max-width: min(720px, 100%);
   margin: 8px 0 10px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: var(--surface-elevated, var(--surface));
+  box-sizing: border-box;
 }
 
 .run-files-changed-head {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--sub);
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .modified-file-btn {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  width: auto;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
   max-width: 100%;
+  box-sizing: border-box;
   text-align: left;
-  padding: 5px 8px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: var(--surface);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text);
   cursor: pointer;
   font-family: inherit;
@@ -7037,12 +7072,17 @@ textarea {
 }
 
 .modified-file-btn:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   background: var(--accent-soft);
+}
+
+.modified-files-list > .modified-file-btn + .modified-file-btn {
+  border-top-color: color-mix(in srgb, var(--line) 70%, transparent);
 }
 
 .modified-file-path {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: nowrap;
   align-items: baseline;
   gap: 0;
@@ -7053,7 +7093,7 @@ textarea {
 
 .modified-file-dir {
   color: var(--sub);
-  font-size: 11px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7073,11 +7113,13 @@ textarea {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  font-size: 11px;
+  gap: 6px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--sub);
   white-space: nowrap;
 }

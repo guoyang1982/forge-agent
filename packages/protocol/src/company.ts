@@ -166,9 +166,15 @@ export const DAEMON_COMPANY_METHODS = {
   BOARD_GET: "company.board.get",
   WORK_ITEMS_LIFECYCLE: "company.workItems.lifecycle",
   WORK_ITEMS_ACT: "company.workItems.act",
+  WORK_ITEMS_UPDATE: "company.workItems.update",
+  WORK_ITEMS_REMOVE: "company.workItems.remove",
   WORK_ITEMS_REGISTER: "company.workItems.register",
+  WORK_ITEMS_ASSIGN: "company.workItems.assign",
+  WORK_ITEMS_LOOP: "company.workItems.loop",
   MATERIALS_ADD: "company.materials.add",
   MATERIALS_REMOVE: "company.materials.remove",
+  FIGMA_AUTH_STATUS: "company.figma.authStatus",
+  FIGMA_BEGIN_AUTH: "company.figma.beginAuth",
 } as const;
 
 /** Template availability is separate from production orchestration support. */

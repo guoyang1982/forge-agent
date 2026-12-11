@@ -1,13 +1,16 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { applyRequestedModel, loadConfig } from "@forge/config";
+import { handleCreateAutomation } from "../services/automation-service.js";
 import { handleGetTalentTemplate, handleListTalentTemplates } from "../services/talent-service.js";
 import {
   acceptBrief,
   bindProjectWorkspaceGroup,
   buildCeoBrief,
   buildCompanyDashboard,
+  buildCompanyRunHeadline,
   buildCompanyRunMessage,
   buildDeliveryTrace,
   capabilityNeedsTemplateFill,
@@ -17,18 +20,24 @@ import {
   composeReviewPreview,
   decodeReviewPreviewReason,
   encodeReviewPreviewReason,
+  employeeRunRuntime,
   ensureCompanyBudgetAccount,
+  forgeDraftModelId,
+  formatEmployeeRuntime,
   getCompanyBudgetAccountId,
   getProjectWorkspaceGroupId,
+  isEmployeeRuntimeProvider,
   newCompanyId,
+  parseEmployeeRuntime,
   persistWorkArtifactFile,
   pickDefaultReviewerId,
   pickProjectWriteGrant,
   previewWorkspaceFile,
   REVIEW_PREVIEW_SCHEMA,
   type EmployeeWorkspaceGrant,
-  recallEmployeeMemories,
-  rememberEmployeeMemory,
+  practiceNote,
+  recallEmployeePractice,
+  rememberEmployeePractice,
   resolveEmployeeCapability,
   StageGateService,
   StageGateCoordinator,
@@ -47,6 +56,8 @@ import {
   type FlowSplitStatus,
   type FlowStep,
   OPERATING_SEATS,
+  hasUiRestoreFigmaSkill,
+  parseSelectedStyleTheme,
   talentTemplateIdForSeatTitle,
   toDraftTalentPack,
   type DecideStageGateInput,
@@ -70,22 +81,70 @@ import {
 } from "../services/company-workflow-dispatch.js";
 import { getCompanyResearchWorkflowStatus } from "../services/company-workflow-status.js";
 import { researchGateWaitRef, resumeWaitsByRef } from "../services/company-workflow-executors.js";
-import { createLinkedCompanyRun } from "./execution-module.js";
+import { companyRunAnchorOptions, createLinkedCompanyRun } from "./execution-module.js";
 import { buildRoutingPrompt, parseRoutingDecision, parseRoutingPlan } from "../services/company-flow-routing.js";
+import { ensureCursorDraftPrewarm, generateCursorAskDraft } from "../services/cursor-runtime.js";
+import { listRuntimes } from "../services/runtime-service.js";
 import {
   LifecycleRequestError,
+  extractRunFailureReason,
   lifecycleAct,
   lifecycleAddMaterial,
   lifecycleBoard,
+  DOC_META_RULES,
+  SPEC_DRAFT_RULES,
+  discussionRespondent,
+  employeeLoopSchedule,
   lifecycleCreate,
   lifecycleDetail,
   lifecycleOnEnter,
   lifecycleOnRunTerminal,
+  lifecycleRemove,
   lifecycleRemoveMaterial,
+  lifecycleUpdate,
   syncResearchSteps,
   type LifecycleAction,
   type LifecycleDeps,
 } from "./company-lifecycle.js";
+import {
+  GENERATE_PENDING_ASSETS_REASON,
+  describePassConsequence,
+  HTML_INTERACTION_CONTINUE_REASON,
+  UI_RERUN_REJECT_REASON,
+  clarifyOwnerBuildEdit,
+  clarifyQuickRepliesForQuestion,
+  encodeClarifyOptions,
+  expandBuildCodeTweakReason,
+  expandUiDesignTweakReason,
+  formatEmployeeReport,
+  formatSplitProgressSummary,
+  isBuildCodePureQuestion,
+  isUiDesignPureQuestion,
+  parseHtmlInteractionContinue,
+  parsePassRequest,
+  parseRerunRequest,
+  parseUiDesignTweak,
+  pickPendingSplitChildrenForTweak,
+  resolveBuildCodeTweakInstruction,
+  resolveBuildStackScope,
+  resolveStageEditDispatch,
+  resolveUiDesignTweakInstruction,
+  scopeBuildDirectiveForRole,
+  splitChildStackRole,
+  parseShellSourceChoice,
+  shouldContinueForFigmaAuth,
+  shouldContinueForPendingAssets,
+  shouldContinueForShellSource,
+  waitingForFigmaAuth,
+  waitingForPendingAssets,
+  waitingForShellSourceChoice,
+  waitingForStyleChoice,
+} from "./company-chat-intent.js";
+import {
+  beginCursorFigmaAuth,
+  buildFigmaAuthGateBody,
+  probeCursorFigmaAuth,
+} from "../services/figma-mcp-auth.js";
 
 type Params = Record<string, unknown>;
 type SharedProject = { id: string; name: string; cwd: string };
@@ -191,8 +250,16 @@ export function createCompanyModule(options: {
         context.company.companies.get(companyIdParam(params)));
       register(DAEMON_COMPANY_METHODS.LIST, () =>
         context.company.companies.list());
-      register(DAEMON_COMPANY_METHODS.ORGANIZATION_TREE, (params) =>
-        organizationTree(context, companyIdParam(params)));
+      register(DAEMON_COMPANY_METHODS.ORGANIZATION_TREE, (params) => {
+        const tree = organizationTree(context, companyIdParam(params));
+        void Promise.resolve(tree).then((resolved) => {
+          for (const employee of resolved.employees || []) {
+            const runtime = parseEmployeeRuntime(employee.profile?.modelProfileId);
+            if (runtime.provider === "cursor") ensureCursorDraftPrewarm({ model: runtime.model });
+          }
+        });
+        return tree;
+      });
       register(DAEMON_COMPANY_METHODS.ORGANIZATION_ENSURE_CREW, (params) =>
         ensureOperatingCrew(context, params));
       register(DAEMON_COMPANY_METHODS.ORGANIZATION_OPEN_SEAT, (params) =>
@@ -396,6 +463,10 @@ export function createCompanyModule(options: {
         const outcome = params.outcome === "reject" ? "reject" : params.outcome === "pass" ? "pass" : invalidRequest("outcome must be pass or reject");
         const actorId = stringParam(params, "actorId");
         const reason = outcome === "reject" ? stringParam(params, "reason") : optionalReasonParam(params) ?? undefined;
+        const item = getWorkItem(context, workItemId);
+        if (outcome === "reject" || reason) {
+          rememberAssigneeLesson(context, item, outcome === "reject" ? "gate" : "lesson", reason || item.title);
+        }
         const moved = flowService(context).advance({
           workItemId,
           outcome,
@@ -405,7 +476,6 @@ export function createCompanyModule(options: {
         });
         if (moved) return applyFlowMove(context, moved, options.generateDraft);
         // No onReject configured: fall back to the existing fix task.
-        const item = getWorkItem(context, workItemId);
         const fix = context.company.work.pauseForFix({
           workItemId,
           reason: reason || item.title,
@@ -415,8 +485,9 @@ export function createCompanyModule(options: {
       });
       register(DAEMON_COMPANY_METHODS.COMMENTS_LIST, (params) =>
         ({ comments: commentService(context).list(companyWorkItemId(context, params)) }));
+      const lifecycle = () => lifecycleDeps(context, options.generateDraft);
       register(DAEMON_COMPANY_METHODS.COMMENTS_ADD, async (params) =>
-        addWorkComment(context, params, options.generateDraft));
+        addWorkComment(context, params, options.generateDraft, lifecycle));
       register(DAEMON_COMPANY_METHODS.WORK_ITEMS_FLOW_HISTORY, (params) =>
         ({ events: flowService(context).history(companyWorkItemId(context, params)) }));
       register(DAEMON_COMPANY_METHODS.DELIVERY_GATES_LATEST, (params) =>
@@ -424,15 +495,40 @@ export function createCompanyModule(options: {
           stringParam(params, "projectId"),
           stageGateKindParam(params),
         ));
-      const lifecycle = () => lifecycleDeps(context, options.generateDraft);
-      lifecycleTerminalHandler = (runId, outcome) => lifecycleOnRunTerminal(lifecycle(), runId, outcome);
+      lifecycleTerminalHandler = async (runId, outcome) => {
+        await lifecycleOnRunTerminal(lifecycle(), runId, outcome);
+        // Split children are ignored by lifecycleOnRunTerminal; still notify the
+        // parent thread and start waiting siblings once this child's lease is free.
+        await notifySplitChildRunOutcome(context, runId, outcome);
+        await wakeSplitSiblingsAfterRun(context, runId);
+      };
       register(DAEMON_COMPANY_METHODS.BOARD_GET, async (params) => {
         const companyId = companyIdParam(params);
         await syncResearchSteps(lifecycle(), companyId);
         return lifecycleBoard(lifecycle(), companyId);
       });
-      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_LIFECYCLE, (params) =>
-        lifecycleDetail(lifecycle(), companyIdParam(params), companyWorkItemId(context, params)));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_LIFECYCLE, (params) => {
+        const workItemId = companyWorkItemId(context, params);
+        try {
+          healStaleSplitChildren(context, workItemId);
+        } catch {
+          /* ignore */
+        }
+        return lifecycleDetail(lifecycle(), companyIdParam(params), workItemId);
+      });
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_UPDATE, (params) =>
+        lifecycleUpdate(lifecycle(), {
+          companyId: companyIdParam(params),
+          workItemId: companyWorkItemId(context, params),
+          title: stringParam(params, "title"),
+          problem: stringParam(params, "problem"),
+          expectedOutcome: stringParam(params, "expectedOutcome"),
+        }));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_REMOVE, (params) =>
+        lifecycleRemove(lifecycle(), {
+          companyId: companyIdParam(params),
+          workItemId: companyWorkItemId(context, params),
+        }));
       register(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, (params) =>
         lifecycleAct(lifecycle(), {
           companyId: companyIdParam(params),
@@ -442,8 +538,15 @@ export function createCompanyModule(options: {
           expectedSeq: integerParam(params, "expectedSeq"),
           reason: optionalStringParam(params, "reason"),
           employeeId: optionalStringParam(params, "employeeId"),
+          stepId: optionalStringParam(params, "stepId"),
+          childId: optionalStringParam(params, "childId"),
+          bodyMd: optionalStringParam(params, "bodyMd"),
           checked: Array.isArray(params.checked) ? params.checked.filter((n): n is number => Number.isInteger(n)) : undefined,
         }));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_ASSIGN, (params) =>
+        assignEmployeeWork(context, lifecycle(), params, "solo"));
+      register(DAEMON_COMPANY_METHODS.WORK_ITEMS_LOOP, (params) =>
+        assignEmployeeWork(context, lifecycle(), params, "loop"));
       register(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, (params) => {
         const companyId = companyIdParam(params);
         const projectId = stringParam(params, "projectId");
@@ -456,6 +559,8 @@ export function createCompanyModule(options: {
           expectedOutcome: optionalStringParam(params, "expectedOutcome"),
           targetUser: optionalStringParam(params, "targetUser"),
           startStepId: optionalStringParam(params, "startStepId"),
+          flowId: optionalStringParam(params, "flowId"),
+          templateId: optionalStringParam(params, "templateId"),
           materials: materialsParam(params),
           actorId: stringParam(params, "actorId"),
           ownerId,
@@ -485,8 +590,120 @@ export function createCompanyModule(options: {
         lifecycleRemoveMaterial(context, { companyId: companyIdParam(params), materialId: stringParam(params, "materialId") });
         return { removed: true };
       });
+      register(DAEMON_COMPANY_METHODS.FIGMA_AUTH_STATUS, (params) =>
+        figmaAuthStatus(context, companyWorkItemId(context, params)));
+      register(DAEMON_COMPANY_METHODS.FIGMA_BEGIN_AUTH, (params) =>
+        figmaBeginAuth(context, companyWorkItemId(context, params)));
     },
   };
+}
+
+function openExternalUrl(url: string): void {
+  if (process.platform === "darwin") {
+    spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+    return;
+  }
+  if (process.platform === "win32") {
+    spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
+    return;
+  }
+  spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+}
+
+async function figmaAuthContext(context: ForgeDaemonContext, workItemId: string) {
+  const item = getWorkItem(context, workItemId);
+  const employee = context.company.org.tree(item.companyId).employees
+    .find((entry) => entry.id === item.assigneeId);
+  const capability = await employeeCapabilityFor(context, employee);
+  const runtime = parseEmployeeRuntime(capability.modelProfileId);
+  const cwd = resolveWorkItemWorkspaceRootForAuth(
+    context,
+    item.projectId ?? null,
+    item.assigneeId,
+  );
+  const needed = hasUiRestoreFigmaSkill(capability.skills);
+  if (!needed) {
+    return {
+      needed: false,
+      provider: runtime.provider,
+      cwd,
+      status: "unsupported" as const,
+      detail: "当前负责人不是严格档 Figma 还原",
+    };
+  }
+  if (runtime.provider !== "cursor") {
+    return {
+      needed: true,
+      provider: runtime.provider,
+      cwd,
+      status: "unsupported" as const,
+      detail: "公司端一键授权目前仅支持 Cursor 员工；请改用 Cursor 或换 HTML 档",
+    };
+  }
+  if (!cwd || !existsSync(cwd)) {
+    return {
+      needed: true,
+      provider: runtime.provider,
+      cwd,
+      status: "unsupported" as const,
+      detail: "找不到工作目录，无法拉起授权",
+    };
+  }
+  const status = await probeCursorFigmaAuth(cwd);
+  return { needed: true, provider: runtime.provider, cwd, status };
+}
+
+async function figmaAuthStatus(context: ForgeDaemonContext, workItemId: string) {
+  return figmaAuthContext(context, workItemId);
+}
+
+async function figmaBeginAuth(context: ForgeDaemonContext, workItemId: string) {
+  const ctx = await figmaAuthContext(context, workItemId);
+  if (!ctx.needed) return { ok: true, message: "本步不需要 Figma 授权", ...ctx };
+  // Always open OAuth even when already authorized — users switch seats/accounts.
+  if (ctx.status === "unsupported" || ctx.status === "missing_cli" || !ctx.cwd) {
+    return { ok: false, message: ctx.detail || "无法在本环境授权 Figma", ...ctx };
+  }
+  const result = await beginCursorFigmaAuth({
+    cwd: ctx.cwd,
+    openUrl: openExternalUrl,
+    timeoutMs: 180_000,
+  });
+  const switchedHint = ctx.status === "authorized"
+    ? "（已强制重新打开授权页；请在浏览器切换到有编辑席位的账号后再点 Allow）"
+    : "";
+  return {
+    ...result,
+    ...ctx,
+    status: result.ok ? "authorized" : ctx.status,
+    message: result.message + switchedHint,
+  };
+}
+
+function resolveWorkItemWorkspaceRootForAuth(
+  context: ForgeDaemonContext,
+  projectId: string | null,
+  assigneeId: string | null,
+): string | null {
+  if (projectId && context.workspaceGroups) {
+    const groupId = getProjectWorkspaceGroupId(context.store.db, projectId);
+    if (groupId) {
+      const bound = context.workspaceGroups.listBindings(groupId)[0]?.rootPath?.trim();
+      if (bound) return bound;
+    }
+  }
+  if (!assigneeId) return null;
+  const row = context.store.db
+    .prepare(
+      `SELECT w.root_path AS rootPath
+       FROM company_employee_workspaces ew
+       JOIN core_workspaces w ON w.id = ew.workspace_id
+       WHERE ew.employee_id = ?
+       ORDER BY ew.is_default DESC, ew.created_at ASC
+       LIMIT 1`,
+    )
+    .get(assigneeId) as { rootPath?: string } | undefined;
+  return row?.rootPath?.trim() || null;
 }
 
 let lifecycleTerminalHandler: ((runId: string, outcome: "succeeded" | "failed") => Promise<void>) | null = null;
@@ -502,8 +719,11 @@ function lifecycleDeps(
 ): LifecycleDeps {
   return {
     context,
-    generate: (prompt, model) => (generateDraft ? generateDraft(prompt, model) : generateCompanyDraft(prompt, model)),
-    requestRun: (workItemId) => requestRun(context, workItemId),
+    generate: (prompt, modelProfileId) =>
+      generateDraft
+        ? generateDraft(prompt, modelProfileId)
+        : generateEmployeeDraft(prompt, modelProfileId, { purpose: "document" }),
+    requestRun: (workItemId, options) => requestRun(context, workItemId, options),
     applyFlowMove: (moved) => applyFlowMove(context, moved, generateDraft),
     runOutputs: (workItemId) =>
       (getWorkItem(context, workItemId).trace?.outputs || [])
@@ -550,7 +770,9 @@ function lifecycleDeps(
 
 function lifecycleActionParam(params: Params): LifecycleAction {
   const value = stringParam(params, "action");
-  if (!["pass", "reject", "drop", "pause", "resume", "reassign", "reopen"].includes(value)) invalidRequest("invalid action");
+  if (!["pass", "reject", "continue", "drop", "pause", "resume", "reassign", "reopen", "rewind", "revise", "retryChild"].includes(value)) {
+    invalidRequest("invalid action");
+  }
   return value as LifecycleAction;
 }
 
@@ -604,13 +826,13 @@ async function draftWorkArtifacts(
     drafter,
     talent: employee ? await employeeTalentPack(context, employee) : undefined,
     memories: employee
-      ? recallEmployeeMemories(context.store.db, item.companyId, employee.id).map((row) => row.content)
+      ? recallEmployeePractice(context.store.db, item.companyId, employee.id)
       : [],
     generate: async (prompt) => {
-      const model = employee?.profile?.modelProfileId;
+      const modelProfileId = employee?.profile?.modelProfileId;
       return generateDraft
-        ? generateDraft(prompt, model)
-        : generateCompanyDraft(prompt, model);
+        ? generateDraft(prompt, modelProfileId)
+        : generateEmployeeDraft(prompt, modelProfileId, { purpose: "document" });
     },
   });
 
@@ -642,17 +864,71 @@ async function draftWorkArtifacts(
   };
 }
 
-async function generateCompanyDraft(prompt: string, model?: string): Promise<string> {
+function draftTimeoutMessage(purpose: "discussion" | "document", timeoutMs: number): string {
+  return purpose === "document"
+    ? `交稿超时（>${Math.round(timeoutMs / 1000)}s）。可点「重试」，或换一位负责人。`
+    : `讨论回复超时（>${Math.round(timeoutMs / 1000)}s）。请稍后再 @，或换一位员工。`;
+}
+
+async function generateCompanyDraft(
+  prompt: string,
+  model?: string,
+  timeoutMs = 600_000,
+): Promise<string> {
   const config = applyRequestedModel(loadConfig(), model);
   if (!config.model?.apiKey) {
     throw new Error("Model API key not set");
   }
-  const result = await new LlmClient(config.model).chat({
-    messages: [{ role: "user", content: prompt }],
-    tools: [],
-    signal: AbortSignal.timeout(120_000),
-  });
-  return result.text ?? "";
+  try {
+    const result = await new LlmClient(config.model).chat({
+      messages: [{ role: "user", content: prompt }],
+      tools: [],
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return result.text ?? "";
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/abort|timeout|超时/i.test(detail)) {
+      throw new Error(draftTimeoutMessage("document", timeoutMs));
+    }
+    throw error;
+  }
+}
+
+/** Discussion / draft text follows the employee runtime (Cursor ask, Forge LLM, …). */
+async function generateEmployeeDraft(
+  prompt: string,
+  modelProfileId?: string,
+  options?: { purpose?: "discussion" | "document"; timeoutMs?: number },
+): Promise<string> {
+  const purpose = options?.purpose ?? "document";
+  const timeoutMs = options?.timeoutMs ?? (purpose === "discussion" ? 180_000 : 600_000);
+  const runtime = parseEmployeeRuntime(modelProfileId);
+  if (runtime.provider === "cursor") {
+    ensureCursorDraftPrewarm({ model: runtime.model });
+    return generateCursorAskDraft({
+      prompt,
+      model: runtime.model,
+      purpose,
+      timeoutMs,
+    });
+  }
+  try {
+    return await generateCompanyDraft(
+      prompt,
+      runtime.provider === "forge" ? runtime.model : forgeDraftModelId(modelProfileId),
+      timeoutMs,
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/abort|timeout|超时/i.test(detail) && !detail.includes("超时")) {
+      throw new Error(draftTimeoutMessage(purpose, timeoutMs));
+    }
+    if (runtime.provider === "forge") throw error;
+    throw new Error(
+      `${runtime.provider} 员工的草稿暂走 Forge 默认模型，但调用失败：${detail}`,
+    );
+  }
 }
 
 function optionalDrafterId(params: Params): string | undefined {
@@ -670,10 +946,12 @@ function optionalDrafterId(params: Params): string | undefined {
 const OPERATING_CREW = [
   { title: "研发负责人", displayName: "林川", modelProfileId: "deepseek" },
   { title: "执行工程师", displayName: "苏衡", modelProfileId: "deepseek-pro" },
+  { title: "前端工程师", displayName: "江澄", modelProfileId: "deepseek-pro" },
   { title: "质量负责人", displayName: "沈清", modelProfileId: "deepseek-pro" },
   { title: "产品助理", displayName: "乔麦", modelProfileId: "deepseek" },
   { title: "市场调查员", displayName: "闻启", modelProfileId: "deepseek" },
-  { title: "设计师", displayName: "顾言", modelProfileId: "deepseek" },
+  { title: "设计师", displayName: "顾言", modelProfileId: "cursor:auto" },
+  { title: "高保真还原设计师", displayName: "温砚", modelProfileId: "cursor:auto" },
   { title: "增长运营", displayName: "韩舟", modelProfileId: "deepseek" },
   { title: "客户支持", displayName: "叶宁", modelProfileId: "deepseek" },
   { title: "财务合规", displayName: "沈律", modelProfileId: "deepseek" },
@@ -703,6 +981,11 @@ async function onboardOptions(context: ForgeDaemonContext, companyId: string) {
       .filter((employee) => employee.status === "active")
       .map((employee) => employee.positionId),
   );
+  const forgeModels = listModelProfiles().map((model) => ({
+    id: model.id,
+    name: model.name || model.id,
+  }));
+  const runtimeModels = await listExternalRuntimeModels(context);
   return {
     positions: tree.positions.map((position) => ({
       id: position.id,
@@ -722,8 +1005,42 @@ async function onboardOptions(context: ForgeDaemonContext, companyId: string) {
     })),
     talents: await listOnboardTalents(context),
     models: listModelProfiles(),
+    runtimes: [
+      { id: "forge", label: "Forge 模型", models: forgeModels },
+      { id: "cursor", label: "Cursor", models: runtimeModels.cursor },
+      { id: "codex", label: "Codex", models: runtimeModels.codex },
+      { id: "claude", label: "Claude Code", models: runtimeModels.claude },
+    ],
     workspaces: listCoreWorkspaces(context),
   };
+}
+
+async function listExternalRuntimeModels(
+  context: ForgeDaemonContext,
+): Promise<Record<"cursor" | "codex" | "claude", Array<{ id: string; name: string }>>> {
+  const empty = { cursor: [], codex: [], claude: [] } as Record<
+    "cursor" | "codex" | "claude",
+    Array<{ id: string; name: string }>
+  >;
+  const cwd =
+    listCoreWorkspaces(context)[0]?.rootPath
+    || process.cwd();
+  try {
+    const listed = await listRuntimes(cwd);
+    for (const provider of listed.providers || []) {
+      if (provider.id !== "cursor" && provider.id !== "codex" && provider.id !== "claude") continue;
+      empty[provider.id] = (provider.models || [])
+        .map((model) => {
+          const id = String(model.model || model.id || "").trim();
+          if (!id) return null;
+          return { id, name: String(model.displayName || model.model || model.id || id) };
+        })
+        .filter((row): row is { id: string; name: string } => Boolean(row));
+    }
+  } catch {
+    // Keep the runtime selectable even if model probing fails.
+  }
+  return empty;
 }
 
 function openOperatingSeat(context: ForgeDaemonContext, params: Params) {
@@ -947,14 +1264,20 @@ function optionalModelProfileId(params: Params): string | undefined {
 
 function resolveModelProfile(modelProfileId?: string): string | undefined {
   if (!modelProfileId) return undefined;
+  const runtime = parseEmployeeRuntime(modelProfileId);
+  if (runtime.provider !== "forge") {
+    if (!isEmployeeRuntimeProvider(runtime.provider)) invalidRequest("runtime provider not supported");
+    return formatEmployeeRuntime(runtime);
+  }
+  if (!runtime.model) return undefined;
   const models = listModelProfiles();
   if (
     models.length > 0 &&
-    !models.some((model) => model.id === modelProfileId || model.name === modelProfileId)
+    !models.some((model) => model.id === runtime.model || model.name === runtime.model)
   ) {
     invalidRequest("model profile not found");
   }
-  return modelProfileId;
+  return formatEmployeeRuntime(runtime);
 }
 
 function listCoreWorkspaces(context: ForgeDaemonContext) {
@@ -999,7 +1322,11 @@ function resolveListedWorkspaceId(context: ForgeDaemonContext, workspaceId: stri
   const listed = listCoreWorkspaces(context);
   const direct = listed.find((item) => item.id === workspaceId);
   if (direct) return direct.id;
-  return listed.find((item) => item.rootPath === workspaceId)?.id;
+  const byPath = listed.find((item) => item.rootPath === workspaceId)?.id;
+  if (byPath) return byPath;
+  // Already-granted automation / core rows can appear in the picker as extras
+  // even when they are not in ui.projects — still allow re-saving them.
+  return resolveWorkspaceRecord(context, workspaceId)?.id;
 }
 
 function resolveWorkspaceRecord(context: ForgeDaemonContext, workspaceId: string) {
@@ -1197,9 +1524,15 @@ function uniqueCrewName(preferred: string, taken: Set<string>): string {
 }
 
 function pickCrewModel(preferred: string): string | undefined {
+  const runtime = parseEmployeeRuntime(preferred);
+  // Keep Cursor/Codex/Claude bindings as-is (e.g. designers need image tools).
+  if (runtime.provider !== "forge") {
+    return formatEmployeeRuntime(runtime);
+  }
   const models = listModelProfiles();
   if (models.length === 0) return undefined;
-  const hit = models.find((model) => model.id === preferred || model.name === preferred);
+  const needle = runtime.model || preferred;
+  const hit = models.find((model) => model.id === needle || model.name === needle);
   return hit?.id ?? models[0].id;
 }
 
@@ -1353,9 +1686,16 @@ function ceoBrief(context: ForgeDaemonContext, companyId: string) {
   });
 }
 
-async function requestRun(context: ForgeDaemonContext, workItemId: string) {
+async function requestRun(
+  context: ForgeDaemonContext,
+  workItemId: string,
+  options?: { ownerDirective?: string },
+) {
   if (context.store.db.prepare(`SELECT 1 FROM company_work_items w JOIN company_projects p ON p.id = w.project_id WHERE w.id = ? AND p.state = 'completed'`).get(workItemId)) throw new Error("project is completed");
-  const plan = context.company.gates.assertImplementationRunAllowed(workItemId);
+  const anchor = context.company.gates.assertLinkedRunAllowed(
+    workItemId,
+    companyRunAnchorOptions(context, workItemId),
+  );
   const item = getWorkItem(context, workItemId);
   if (!item.assigneeId) {
     throw new Error("work item has no assignee");
@@ -1387,39 +1727,56 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
   const accepted = (kind: "intent" | "spec" | "plan") =>
     artifacts.find((row) => row.kind === kind && row.status === "accepted")?.content;
   const capability = await employeeCapabilityFor(context, employee);
-  const memories = recallEmployeeMemories(
+  const figmaGate = await maybeGateFigmaAuth(context, item, capability, workspace.rootPath);
+  if (figmaGate) return figmaGate;
+  const memories = recallEmployeePractice(
     context.store.db,
     item.companyId,
     item.assigneeId,
-  ).map((row) => row.content);
+  );
   const flowStep = currentFlowStepBrief(context, workItemId);
   const discussion = discussionLines(context, workItemId, 10);
+  const acceptedPlan = accepted("plan");
+  const ownerDirective = String(options?.ownerDirective || "").trim();
+  const runMessageInput = {
+    workType: item.type,
+    title: item.title,
+    assigneeName: employee?.displayName ?? item.assigneeId,
+    talentRole: capability.role || employee?.profile?.talentRole,
+    intent: accepted("intent") ?? item.problem,
+    spec: accepted("spec") ?? "",
+    plan: acceptedPlan ?? (anchor?.kind === "plan" ? anchor.content : ""),
+    capability,
+    memories,
+    ...(flowStep ? { flowStep } : {}),
+    ...(discussion.length ? { discussion } : {}),
+    ...(ownerDirective ? { ownerDirective } : {}),
+  };
+  const runHeadline = buildCompanyRunHeadline(runMessageInput);
+  const persona = buildCompanyEmployeePersona({
+    displayName: employee?.displayName,
+    capability,
+  });
   const spec = runRequestToRunSpec(
     {
       cwd: workspace.rootPath,
-      message: buildCompanyRunMessage({
-        workType: item.type,
-        title: item.title,
-        assigneeName: employee?.displayName ?? item.assigneeId,
-        talentRole: capability.role || employee?.profile?.talentRole,
-        intent: accepted("intent") ?? item.problem,
-        spec: accepted("spec") ?? "",
-        plan: accepted("plan") ?? plan.content,
-        capability,
-        memories,
-        ...(flowStep ? { flowStep } : {}),
-        ...(discussion.length ? { discussion } : {}),
-      }),
+      message: buildCompanyRunMessage(runMessageInput),
       autoApply: companyRunAutoApply(employee?.autonomyLevel, grant.env),
       companyWorkItemId: workItemId,
-      automationRun: { name: item.title },
+      automationRun: { name: item.title, preview: runHeadline },
+      // Always digital-employee identity for company runs — never the「租用人才」path.
+      personaExpected: true,
+      ...(persona.prompt ? { personaPrompt: persona.prompt } : {}),
+      ...(persona.label ? { personaLabel: persona.label } : {}),
       ...(capability.modelProfileId
-        ? { runtime: { provider: "forge", model: capability.modelProfileId } }
+        ? { runtime: employeeRunRuntime(capability.modelProfileId) }
         : {}),
     },
     { runId: () => randomUUID(), correlationId: () => randomUUID() },
   );
-  spec.objective = item.title;
+  spec.objective = ownerDirective
+    ? `按负责人要求：${ownerDirective}`.slice(0, 200)
+    : item.title;
   spec.requestedBy = { kind: "employee", id: item.assigneeId };
   spec.actingSubject = {
     kind: "agent_profile",
@@ -1487,9 +1844,51 @@ async function requestRun(context: ForgeDaemonContext, workItemId: string) {
   }
   return {
     workItemId,
-    planArtifactId: plan.id,
+    ...(anchor ? { planArtifactId: anchor.id } : {}),
     runId: created.runId,
   };
+}
+
+async function maybeGateFigmaAuth(
+  context: ForgeDaemonContext,
+  item: WorkItemRow,
+  capability: { skills?: string[]; modelProfileId?: string },
+  workspaceRoot: string,
+): Promise<{ workItemId: string; gated: true; reason: string } | null> {
+  if (!hasUiRestoreFigmaSkill(capability.skills)) return null;
+  const runtime = parseEmployeeRuntime(capability.modelProfileId);
+  if (runtime.provider !== "cursor") return null;
+  if (!workspaceRoot || !existsSync(workspaceRoot)) return null;
+  const status = await probeCursorFigmaAuth(workspaceRoot);
+  if (status === "authorized") return null;
+
+  const binding = flowService(context).binding(item.id);
+  const flow = flowService(context).itemFlow(item.id);
+  const step = flow?.steps.find((entry) => entry.id === binding?.stepId);
+  if (!binding || !step) return null;
+
+  const lifecycle = new LifecycleStore(context.store.db, flowClock);
+  const latest = lifecycle.latest(item.id, step.id);
+  if (!(latest?.status === "waiting" && waitingForFigmaAuth(latest.bodyMd || ""))) {
+    const style = latest?.returnReason
+      ? parseSelectedStyleTheme(latest.returnReason)
+      : null;
+    lifecycle.addOutput({
+      companyId: item.companyId,
+      workItemId: item.id,
+      stepId: step.id,
+      stepSeq: binding.seq,
+      status: "waiting",
+      title: step.output?.name || step.name || "UI设计稿",
+      bodyMd: buildFigmaAuthGateBody({ style }),
+      sourceKind: "manual",
+      createdBy: "system",
+    });
+  }
+  context.store.db
+    .prepare(`UPDATE company_work_items SET state = 'waiting_approval', updated_at = ? WHERE id = ?`)
+    .run(flowClock.now(), item.id);
+  return { workItemId: item.id, gated: true, reason: "figma_auth_required" };
 }
 
 function assertNoActiveRun(context: ForgeDaemonContext, workItemId: string) {
@@ -1586,13 +1985,12 @@ async function previewApproval(
       title: position?.title,
     },
     talent: await employeeTalentPack(context, employee),
-    memories: recallEmployeeMemories(context.store.db, item.companyId, employee.id)
-      .map((row) => row.content),
+    memories: recallEmployeePractice(context.store.db, item.companyId, employee.id),
     generate: async (prompt) => {
-      const model = employee.profile?.modelProfileId;
+      const modelProfileId = employee.profile?.modelProfileId;
       return generateDraft
-        ? generateDraft(prompt, model)
-        : generateCompanyDraft(prompt, model);
+        ? generateDraft(prompt, modelProfileId)
+        : generateEmployeeDraft(prompt, modelProfileId, { purpose: "document" });
     },
   });
   const decision = composed.recommendation === "rejected"
@@ -1639,6 +2037,35 @@ async function employeeTalentPack(
   },
 ) {
   return toDraftTalentPack(await employeeCapabilityFor(context, employee));
+}
+
+/** Persona block for company runs — same shape research branches inject. */
+export function buildCompanyEmployeePersona(input: {
+  displayName?: string | null;
+  capability: {
+    role?: string;
+    skills?: string[];
+    methodology?: string[];
+    qualityGates?: string[];
+    systemPrompt?: string;
+  };
+}): { prompt?: string; label?: string } {
+  const name = String(input.displayName || "").trim();
+  const role = String(input.capability.role || "").trim();
+  const skills = (input.capability.skills || []).map((s) => String(s || "").trim()).filter(Boolean);
+  const methodology = (input.capability.methodology || []).map((s) => String(s || "").trim()).filter(Boolean);
+  const qualityGates = (input.capability.qualityGates || []).map((s) => String(s || "").trim()).filter(Boolean);
+  const systemPrompt = String(input.capability.systemPrompt || "").trim();
+  const parts = [
+    role ? `人才包角色：${role}` : "",
+    skills.length ? `技能包：${skills.join("、")}` : "",
+    qualityGates.length ? `质量门：${qualityGates.join("；")}` : "",
+    methodology.length ? `方法论：${methodology.join("；")}` : "",
+    systemPrompt ? `\n${systemPrompt}` : "",
+  ].filter(Boolean);
+  const prompt = parts.join("\n").trim();
+  const label = [name, role].filter(Boolean).join(" · ") || undefined;
+  return { ...(prompt ? { prompt } : {}), ...(label ? { label } : {}) };
 }
 
 async function employeeCapabilityFor(
@@ -1739,7 +2166,7 @@ function pauseWorkItemForFix(context: ForgeDaemonContext, params: Params) {
     reason,
     ownerId: stringParam(params, "ownerId"),
   });
-  rememberAssigneeLesson(context, item, "gate", `执行失败待修：${reason}`);
+  rememberAssigneeLesson(context, item, "gate", reason);
   return fix;
 }
 
@@ -1750,11 +2177,13 @@ function rememberAssigneeLesson(
   content: string,
 ) {
   if (!item.assigneeId) return;
-  rememberEmployeeMemory(context.store.db, { now: () => new Date().toISOString() }, {
+  const note = practiceNote(item.title, content);
+  if (!note) return;
+  rememberEmployeePractice(context.store.db, { now: () => new Date().toISOString() }, {
     companyId: item.companyId,
     employeeId: item.assigneeId,
     kind,
-    content,
+    content: note,
     sourceWorkItemId: item.id,
   });
 }
@@ -1844,14 +2273,14 @@ async function decideApproval(
           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
           strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
     ).run({ ...result, runId: decidedRunId });
-    rememberAssigneeLesson(
-      context,
-      item,
-      decision === "approved" ? "lesson" : "gate",
-      decision === "approved"
-        ? (reason ? `验收通过：${item.title}。${reason}` : `验收通过：${item.title}`)
-        : `验收驳回：${reason || item.title}`,
-    );
+    if (decision === "rejected" || reason) {
+      rememberAssigneeLesson(
+        context,
+        item,
+        decision === "approved" ? "lesson" : "gate",
+        reason || item.title,
+      );
+    }
   })();
   const latestRunId = item.runIds?.[item.runIds.length - 1];
   const flowRunSeq = latestRunId ? context.company.gates.runStepSeq(latestRunId) : null;
@@ -1931,7 +2360,8 @@ function dashboard(context: ForgeDaemonContext, companyId: string) {
 
 function baseDashboard(context: ForgeDaemonContext, companyId: string) {
   context.company.companies.get(companyId);
-  const workItems = listWorkItems(context, companyId);
+  // Gate labels only. Skip the per-run event scan that recovers written file paths.
+  const workItems = listWorkItems(context, companyId, { includeWorkspaceFiles: false });
   const goals = listGoals(context, companyId);
   const projects = listProjects(context, companyId);
   const pendingApprovals = (context.store.db.prepare(
@@ -1998,12 +2428,16 @@ function listProjects(context: ForgeDaemonContext, companyId: string) {
   ).all(companyId) as Array<{ id: string }>;
 }
 
-function listWorkItems(context: ForgeDaemonContext, companyId: string) {
+function listWorkItems(
+  context: ForgeDaemonContext,
+  companyId: string,
+  options?: { includeWorkspaceFiles?: boolean },
+) {
   context.company.companies.get(companyId);
   const items = context.store.db.prepare(
     `${workItemSelect()} WHERE company_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC`,
   ).all(companyId) as WorkItemRow[];
-  return items.map((item) => enrichWorkItem(context, item));
+  return items.map((item) => enrichWorkItem(context, item, options));
 }
 
 function getWorkItem(context: Pick<ForgeDaemonContext, "store">, workItemId: string) {
@@ -2050,8 +2484,14 @@ type CurrentGate =
   | "执行失败待修"
   | "等待输入";
 
-function enrichWorkItem(context: Pick<ForgeDaemonContext, "store">, item: WorkItemRow) {
-  const trace = buildDeliveryTrace(context.store.db, item.id);
+function enrichWorkItem(
+  context: Pick<ForgeDaemonContext, "store">,
+  item: WorkItemRow,
+  options?: { includeWorkspaceFiles?: boolean },
+) {
+  const trace = buildDeliveryTrace(context.store.db, item.id, {
+    includeWorkspaceFiles: options?.includeWorkspaceFiles !== false,
+  });
   const { specVersion, planVersion, runIds } = trace;
   const specDraft = latestArtifactContent(context, item.id, "spec");
   const planDraft = latestArtifactContent(context, item.id, "plan");
@@ -2081,7 +2521,7 @@ function flowView(context: Pick<ForgeDaemonContext, "store">, item: WorkItemRow)
   const flows = flowService(context);
   // Subtasks follow their parent's step and are not moved through the flow.
   if (flows.isSplitChild(item.id)) return { splitOf: item.parentId ?? null };
-  const flow = flows.projectFlow(item.projectId);
+  const flow = flows.itemFlow(item.id);
   if (!flow) return {};
   const binding = flows.binding(item.id);
   const step = binding ? flow.steps.find((entry) => entry.id === binding.stepId) : undefined;
@@ -2155,9 +2595,30 @@ function currentGate(
   if (["submitted", "waiting_approval", "verifying"].includes(item.state)) {
     return "待验收";
   }
+  // Split parents stay in_progress while children work; gate must follow children,
+  // not fall through to「执行中」after every child run has already stopped.
+  try {
+    const split = flowService(context).splitStatus(item.id);
+    if (split?.children.length) {
+      if (split.children.some((child) => child.state === "in_progress")) return "执行中";
+      if (split.children.some((child) => child.state === "ready")) return "执行中";
+      if (split.children.some((child) => child.state === "blocked")) return "执行失败待修";
+      if (split.children.some((child) =>
+        child.state === "waiting_approval" || child.state === "submitted" || child.state === "verifying")) {
+        return "待验收";
+      }
+    }
+  } catch {
+    // flow lookup can fail for non-project items; fall through
+  }
   const latestRun = trace?.runs?.[trace.runs.length - 1];
   if (item.state === "waiting_input" || latestRun?.state === "waiting") {
     return "等待输入";
+  }
+  if (latestRun && ["succeeded", "failed", "cancelled"].includes(String(latestRun.state || ""))) {
+    // Parent run finished but item not yet waiting_approval (e.g. mid-split).
+    if (String(latestRun.state) === "succeeded") return "待验收";
+    return "执行失败待修";
   }
   return "执行中";
 }
@@ -2457,6 +2918,141 @@ function companyRpcError(error: unknown): RpcFaultError {
   return new RpcFaultError(rpcFault("INTERNAL_ERROR", message));
 }
 
+const SOLO_FLOW_NAME = "单独处理";
+
+async function assignEmployeeWork(
+  context: ForgeDaemonContext,
+  deps: LifecycleDeps,
+  params: Params,
+  mode: "solo" | "loop",
+) {
+  const companyId = companyIdParam(params);
+  const projectId = stringParam(params, "projectId");
+  const employeeId = stringParam(params, "employeeId");
+  const actorId = stringParam(params, "actorId");
+  const title = stringParam(params, "title").trim();
+  const brief = (optionalStringParam(params, "brief") || title).trim();
+  if (!title) invalidRequest("title is required");
+  const employee = context.company.org.tree(companyId).employees
+    .find((entry) => entry.id === employeeId && entry.status === "active");
+  if (!employee) invalidRequest("employee not found");
+  const denied = employeeAccessDenied(context, companyId, employeeId, actorEmployee(context, companyId, actorId));
+  if (denied) throw new RpcFaultError(rpcFault("POLICY_DENIED", denied));
+  const loop = mode === "loop" ? employeeLoopSchedule(stringParam(params, "every")) : null;
+  if (mode === "loop" && !loop) invalidRequest("unknown loop schedule");
+
+  const flow = ensureSoloFlow(context, companyId);
+  const created = await lifecycleCreate(deps, {
+    companyId,
+    projectId,
+    title,
+    problem: brief,
+    expectedOutcome: loop?.label || "按交代单独完成",
+    flowId: flow.id,
+    actorId,
+    ownerId: employeeId,
+    createItem: (item) => createWorkItemWithBrief(context, {
+      companyId,
+      projectId,
+      ownerId: employeeId,
+      type: "intent",
+      title: item.title,
+      problem: item.problem,
+      expectedOutcome: item.expectedOutcome,
+    }) as { id: string },
+  }) as { workItemId: string };
+  context.store.db
+    .prepare(`UPDATE company_work_items SET assignee_id = ?, updated_at = ? WHERE id = ?`)
+    .run(employeeId, new Date().toISOString(), created.workItemId);
+
+  let automationId: string | undefined;
+  if (loop) {
+    const cwd = employeeWriteRoot(context, companyId, employeeId, projectId);
+    if (!cwd) throw new Error("这位员工没有可写的工作目录，不能开循环任务");
+    const automation = await handleCreateAutomation({
+      skipConfirm: true,
+      draft: {
+        name: `${employee.displayName} · ${title}`.slice(0, 80),
+        description: `公司循环任务 ${created.workItemId}`,
+        prompt: [
+          `你是数字员工「${employee.displayName}」。这是负责人安排的循环任务，到点执行一次并写清结果。`,
+          "不要停下来问确认。",
+          `任务：${title}`,
+          brief === title ? "" : brief,
+        ].filter(Boolean).join("\n\n"),
+        cwd,
+        cron: loop.cron,
+        timezone: "Asia/Shanghai",
+        enabled: true,
+      },
+    }, {
+      sessions: context.sessions,
+      getStore: () => context.automationStore,
+      getChannelStore: () => context.channelStore,
+      getScheduler: () => context.schedulerHost,
+      getDurable: () => ({
+        db: context.store.db,
+        executionStore: context.executionStore,
+        executor: context.executor,
+        clock: context.executionClock,
+        governance: context.automationGovernance,
+      }),
+    });
+    automationId = automation.automation.id;
+  }
+
+  let startError: string | undefined;
+  try {
+    await requestRun(context, created.workItemId, { ownerDirective: brief });
+  } catch (error) {
+    startError = error instanceof Error ? error.message : String(error);
+  }
+  return { workItemId: created.workItemId, automationId, cadence: loop?.label, startError };
+}
+
+function ensureSoloFlow(context: ForgeDaemonContext, companyId: string) {
+  const flows = flowService(context);
+  const existing = flows.listFlows(companyId).find((flow) => flow.name === SOLO_FLOW_NAME);
+  if (existing) return existing;
+  return flows.createFlow({
+    companyId,
+    name: SOLO_FLOW_NAME,
+    steps: [
+      {
+        id: "do",
+        name: "处理",
+        role: "custom",
+        phase: "交付",
+        confirm: true,
+        handoff: { kind: "none" },
+        onPass: "done",
+        output: { name: "处理结果" },
+        instructions: "按负责人交代单独完成这项工作，做完交出结果。不要拆给其他人。",
+      },
+      { id: "done", name: "完成", phase: "完成", handoff: { kind: "none" }, terminal: true },
+    ],
+  });
+}
+
+function employeeWriteRoot(
+  context: ForgeDaemonContext,
+  companyId: string,
+  employeeId: string,
+  projectId: string,
+): string | null {
+  const person = context.company.org.tree(companyId).employees.find((entry) => entry.id === employeeId);
+  let grant = person?.workspaces.find((row) => row.isDefault && row.mode === "write");
+  if (projectId && context.workspaceGroups && person) {
+    const groupId = getProjectWorkspaceGroupId(context.store.db, projectId);
+    if (groupId) {
+      const groupIds = context.workspaceGroups.listBindings(groupId).map((binding) => binding.workspaceId);
+      grant = pickProjectWriteGrant(person.workspaces || [], groupIds) ?? undefined;
+    }
+  }
+  if (!grant) return null;
+  return resolveWorkspaceRecord(context, grant.workspaceId)?.rootPath ?? null;
+}
+
 const flowClock = { now: () => new Date().toISOString() };
 
 function flowService(context: Pick<ForgeDaemonContext, "store">): FlowService {
@@ -2500,18 +3096,35 @@ function currentFlowStepBrief(
   workItemId: string,
 ): {
   name: string;
+  role?: string;
   instructions?: string;
+  output?: { name: string; sections?: string[] };
   returnedFrom?: { stepName: string; reason?: string };
+  continuedWith?: { reason: string };
   subtasks?: string[];
 } | undefined {
   const flows = flowService(context);
-  const binding = flows.binding(workItemId);
+  // Split children are not on the flow themselves; inherit the parent's step brief.
+  let binding = flows.binding(workItemId);
+  if (!binding) {
+    const parentId = (
+      context.store.db
+        .prepare(`SELECT parent_id AS parentId FROM company_work_items WHERE id = ?`)
+        .get(workItemId) as { parentId: string | null } | undefined
+    )?.parentId;
+    if (parentId) binding = flows.binding(parentId);
+  }
   if (!binding) return undefined;
   const flow = flows.getFlow(binding.flowId);
   const step = flow.steps.find((entry) => entry.id === binding.stepId);
   if (!step) return undefined;
+  const briefItemId = flows.binding(workItemId) ? workItemId : (
+    context.store.db
+      .prepare(`SELECT parent_id AS parentId FROM company_work_items WHERE id = ?`)
+      .get(workItemId) as { parentId: string | null } | undefined
+  )?.parentId || workItemId;
   const entered = flows
-    .history(workItemId)
+    .history(briefItemId)
     .filter((event) => event.seq === binding.seq && event.cause !== "route")
     .at(-1);
   const returnedFrom = entered?.cause === "reject" && entered.fromStepId
@@ -2520,7 +3133,12 @@ function currentFlowStepBrief(
         ...(entered.reason ? { reason: entered.reason } : {}),
       }
     : undefined;
-  const split = flows.splitStatus(workItemId);
+  const latestOutput = new LifecycleStore(context.store.db, flowClock).latest(briefItemId, step.id);
+  const continuedWith =
+    !returnedFrom && latestOutput?.status === "accepted" && latestOutput.returnReason
+      ? { reason: latestOutput.returnReason }
+      : undefined;
+  const split = flows.splitStatus(briefItemId);
   const subtasks = split?.settled
     ? split.children.map((child) => {
         const employee = context.company.org.tree(flow.companyId).employees.find((entry) => entry.id === child.assigneeId);
@@ -2529,8 +3147,11 @@ function currentFlowStepBrief(
     : undefined;
   return {
     name: step.name,
+    ...(step.role ? { role: step.role } : {}),
     ...(step.instructions ? { instructions: step.instructions } : {}),
+    ...(step.output ? { output: step.output } : {}),
     ...(returnedFrom ? { returnedFrom } : {}),
+    ...(continuedWith ? { continuedWith } : {}),
     ...(subtasks ? { subtasks } : {}),
   };
 }
@@ -2616,8 +3237,10 @@ async function routeFlowStep(
         expectedOutcome: item.expectedOutcome,
         members,
       }, { split: handoff.split });
-      const model = lead?.profile?.modelProfileId;
-      const text = generateDraft ? await generateDraft(prompt, model) : await generateCompanyDraft(prompt, model);
+      const modelProfileId = lead?.profile?.modelProfileId;
+      const text = generateDraft
+        ? await generateDraft(prompt, modelProfileId)
+        : await generateEmployeeDraft(prompt, modelProfileId, { purpose: "discussion", timeoutMs: 120_000 });
       if (handoff.split) {
         splitPlan = parseRoutingPlan(text, memberIds);
         if (splitPlan?.assignments.length === 1) {
@@ -2737,7 +3360,14 @@ async function startReadySubtasks(
     if (child.state !== "ready") continue;
     try {
       const started = await requestRun(context, child.id);
-      results.push({ workItemId: child.id, runId: started.runId });
+      results.push({
+        workItemId: child.id,
+        ...("runId" in started && started.runId
+          ? { runId: started.runId }
+          : "gated" in started && started.gated
+            ? { waiting: true }
+            : {}),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       results.push(
@@ -2748,6 +3378,165 @@ async function startReadySubtasks(
     }
   }
   return results;
+}
+
+/** After a split child run ends, try to start any sibling still sitting in ready. */
+async function wakeSplitSiblingsAfterRun(context: ForgeDaemonContext, runId: string) {
+  const link = context.store.db
+    .prepare(
+      `SELECT work_item_id AS workItemId FROM company_run_links
+       WHERE run_id = ? AND TRIM(run_id) <> ''
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+    )
+    .get(runId) as { workItemId?: string } | undefined;
+  const workItemId = String(link?.workItemId || "").trim();
+  if (!workItemId) return;
+  const row = context.store.db
+    .prepare(
+      `SELECT parent_id AS parentId, flow_split_seq AS splitSeq
+       FROM company_work_items WHERE id = ?`,
+    )
+    .get(workItemId) as { parentId: string | null; splitSeq: number | null } | undefined;
+  if (!row?.parentId || row.splitSeq == null) return;
+  healStaleSplitChildren(context, row.parentId);
+  await wakeSplitParent(context, row.parentId);
+}
+
+/**
+ * Split child runs never go through lifecycle hand-in. Mirror a short result + next
+ * steps onto the parent discussion so the owner is not left staring at「执行中」.
+ */
+async function notifySplitChildRunOutcome(
+  context: ForgeDaemonContext,
+  runId: string,
+  outcome: "succeeded" | "failed",
+): Promise<void> {
+  const link = context.store.db
+    .prepare(
+      `SELECT work_item_id AS workItemId FROM company_run_links
+       WHERE run_id = ? AND TRIM(run_id) <> ''
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+    )
+    .get(runId) as { workItemId?: string } | undefined;
+  const childId = String(link?.workItemId || "").trim();
+  if (!childId) return;
+  const child = context.store.db
+    .prepare(
+      `SELECT id, parent_id AS parentId, title, assignee_id AS assigneeId, state, company_id AS companyId
+       FROM company_work_items WHERE id = ?`,
+    )
+    .get(childId) as {
+      id: string;
+      parentId: string | null;
+      title: string;
+      assigneeId: string | null;
+      state: string;
+      companyId: string;
+    } | undefined;
+  if (!child?.parentId) return;
+  const parent = getWorkItem(context, child.parentId);
+  const who = parent.assigneeId || child.assigneeId || parent.ownerId;
+  if (!who) return;
+  const childName = employeeName(context, child.companyId, child.assigneeId || "") || "子任务执行人";
+  const taskBit = String(child.title || "").replace(/\s+/g, " ").trim().slice(0, 36);
+  const marker = `split-child-terminal:${runId}`;
+  const already = context.store.db
+    .prepare(
+      `SELECT 1 AS ok FROM company_work_comments
+       WHERE work_item_id = ? AND body LIKE ? LIMIT 1`,
+    )
+    .get(parent.id, `%${marker}%`) as { ok: number } | undefined;
+  if (already) return;
+
+  const status = flowService(context).splitStatus(parent.id);
+  const pending = status?.children.filter((entry) =>
+    entry.state === "waiting_approval" || entry.state === "submitted" || entry.state === "verifying"
+  ) ?? [];
+  const blocked = status?.children.filter((entry) => entry.state === "blocked") ?? [];
+  const live = status?.children.filter((entry) => entry.state === "in_progress" || entry.state === "ready") ?? [];
+
+  const dashboard = formatSplitProgressSummary(
+    (status?.children || []).map((entry) => ({
+      title: entry.title,
+      state: entry.state,
+      assigneeName: employeeName(context, child.companyId, entry.assigneeId || ""),
+    })),
+  );
+  let body: string;
+  if (outcome === "succeeded") {
+    const outputs = (getWorkItem(context, childId).trace?.outputs || [])
+      .map((output: { content?: string }) => String(output.content ?? "").trim())
+      .filter(Boolean);
+    const summary = outputs.at(-1)?.replace(/\s+/g, " ").trim().slice(0, 120) || "详见子任务执行记录";
+    const next = live.length
+      ? `还有 ${live.length} 个子任务在执行/排队，完成后会再通知你。`
+      : blocked.length
+        ? `另有 ${blocked.length} 个子任务失败待修；修好或回「改下吧」重跑后，再点「验收子任务并汇总」。`
+        : pending.length
+          ? `核对改动 → 回「确认」或点「验收子任务并汇总」→ 进入审查/验收。`
+          : `回「确认」推进，或继续在此说明要改什么。`;
+    body = formatEmployeeReport({
+      headline: `「${childName}」子任务已跑完并交稿（${taskBit || "开发子任务"}）`,
+      summary: [summary, dashboard].filter(Boolean).join(" "),
+      verify: "先启动后端再前端 → 打开预览走主路径 → 对照交付说明核对改动点。",
+      next,
+      marker,
+    });
+  } else {
+    const reason = extractRunFailureReason(context, runId);
+    body = formatEmployeeReport({
+      headline: `「${childName}」子任务这轮没有完成（${taskBit || "开发子任务"}）`,
+      summary: [reason || "执行失败，状态已标为待修。", dashboard].filter(Boolean).join(" "),
+      next: "修好后我会再交一版汇报。",
+      actions: ["回「改下吧」重跑该子任务", "说明怎么处理", "点「重试／退回重写」"],
+      marker,
+    });
+  }
+
+  try {
+    commentService(context).add({
+      workItemId: parent.id,
+      authorKind: "employee",
+      authorId: who,
+      body,
+    });
+  } catch (error) {
+    console.warn(
+      `[forge:company] split child notify failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Children left in_progress with no live run confuse the board into「执行中」forever. */
+function healStaleSplitChildren(context: ForgeDaemonContext, parentId: string): void {
+  const status = flowService(context).splitStatus(parentId);
+  if (!status?.children.length) return;
+  for (const child of status.children) {
+    if (child.state !== "in_progress") continue;
+    const links = context.store.db
+      .prepare(
+        `SELECT run_id AS runId FROM company_run_links
+         WHERE work_item_id = ? AND TRIM(run_id) <> ''
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .all(child.id) as Array<{ runId: string }>;
+    let live = false;
+    let lastTerminal: string | null = null;
+    for (const { runId } of links) {
+      const run = context.executionStore.getRun(runId);
+      if (!run) continue;
+      if (!isTerminalRunState(run.state)) {
+        live = true;
+        break;
+      }
+      if (!lastTerminal) lastTerminal = String(run.state);
+    }
+    if (live) continue;
+    const next = lastTerminal === "succeeded" ? "waiting_approval" : "blocked";
+    context.store.db
+      .prepare(`UPDATE company_work_items SET state = ?, updated_at = ? WHERE id = ? AND state = 'in_progress'`)
+      .run(next, flowClock.now(), child.id);
+  }
 }
 
 async function wakeSplitParent(context: ForgeDaemonContext, parentId: string) {
@@ -2790,16 +3579,58 @@ function discussionLines(context: ForgeDaemonContext, workItemId: string, limit:
   });
 }
 
+/** Verb forms that mean "edit the waiting doc now", including spoken shortenings like「改下」. */
+const REVISE_VERB = String.raw`(?:修改|改)\s*(?:一?下|一下|稿|改)?`;
+const REVISE_PREFIX = String.raw`(?:好的?|行|可以|那就这样|那就|ok|OK)?\s*(?:请)?(?:直接)?(?:按(?:讨论|你说的|刚才说的|上面|这个)\s*)?`;
+/**
+ * Detect an explicit "apply the agreed edits now" request.
+ * `/改` still works; short natural cues like「修改吧」「可以 改下吧」also trigger revise.
+ * Bare「确认」is pass when the draft is ready; if images are still pending it continues instead.
+ */
+function parseReviseRequest(body: string): { revise: boolean; instruction: string } {
+  const text = String(body || "").trim();
+  if (!text) return { revise: false, instruction: "" };
+  const slash = text.match(/^\/(?:改|revise)\b\s*([\s\S]*)$/i);
+  if (slash) return { revise: true, instruction: String(slash[1] || "").trim() };
+
+  const plain = text.replace(/@[^\s@]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!plain) return { revise: false, instruction: "" };
+
+  const reviseCue = new RegExp(`^${REVISE_PREFIX}${REVISE_VERB}(?:吧|了)?[.!。！]*$`, "i");
+  const questionLike = /(?:怎么|如何|怎样|要不要|能不能|可不可以|是否|吗|？|\?)/.test(plain);
+  if (questionLike && !reviseCue.test(plain)) return { revise: false, instruction: "" };
+
+  if (reviseCue.test(plain)) return { revise: true, instruction: "" };
+  if (/^(?:请)?按讨论修改[.!。！]*$/i.test(plain)) return { revise: true, instruction: "" };
+
+  const withInstruction = plain.match(new RegExp(`^${REVISE_PREFIX}${REVISE_VERB}(?:吧)?[：:\\s]+([\\s\\S]{1,800})$`, "i"));
+  if (withInstruction) return { revise: true, instruction: String(withInstruction[1] || "").trim() };
+  return { revise: false, instruction: "" };
+}
+
+function parseRejectRequest(body: string): { reject: boolean; reason: string } {
+  const plain = String(body || "").replace(/@[^\s@]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!plain) return { reject: false, reason: "" };
+  const withReason = plain.match(/^(?:请)?(?:退回重写|退回|打回|重写)(?:吧|了)?[：:\s]+([\s\S]{1,800})$/i);
+  if (withReason) return { reject: true, reason: String(withReason[1] || "").trim() };
+  if (/^(?:请)?(?:退回重写|退回|打回|重写)(?:吧|了)?[.!。！]*$/i.test(plain)) {
+    return { reject: true, reason: "" };
+  }
+  return { reject: false, reason: "" };
+}
+
 /**
  * Post a comment. An @name asks that employee. A message with no @ asks the
  * current assignee, so a question in the drawer gets an answer instead of
- * sitting as a note. `/note` posts without asking anyone. Replies are text
- * only — they never touch a workspace or start a run.
+ * sitting as a note. `/note` posts without asking anyone. On UI设计稿 / 开发,
+ * 「改下吧」starts a same-step workspace run. On other confirm steps, `/改`
+ * may still revise the waiting markdown from the discussion.
  */
 async function addWorkComment(
   context: ForgeDaemonContext,
   params: Params,
   generateDraft?: (prompt: string, model?: string) => Promise<string>,
+  getLifecycle?: () => LifecycleDeps,
 ) {
   const workItemId = companyWorkItemId(context, params);
   const item = getWorkItem(context, workItemId);
@@ -2807,19 +3638,689 @@ async function addWorkComment(
   const tree = context.company.org.tree(item.companyId);
   const authorIsEmployee = tree.employees.some((entry) => entry.id === authorId);
   const comments = commentService(context);
+  const rawBody = stringParam(params, "body");
+  const waitingDoc = !authorIsEmployee ? currentWaitingOutput(context, item.id) : null;
+  const waitingBody = waitingDoc?.output?.bodyMd || "";
+  const styleWaiting = Boolean(waitingDoc && waitingForStyleChoice(waitingBody));
+  const assetsPending = Boolean(waitingDoc && waitingForPendingAssets(waitingBody));
+  const figmaAuthPending = Boolean(waitingDoc && waitingForFigmaAuth(waitingBody));
+  const shellSourcePending = Boolean(waitingDoc && waitingForShellSourceChoice(waitingBody));
+  // When shell-source is pending, do not treat bare 选A as style theme.
+  const styleContinue = !authorIsEmployee && waitingDoc && !shellSourcePending
+    && parseSelectedStyleTheme(rawBody)
+    ? rawBody.trim()
+    : null;
+  const shellContinue = !authorIsEmployee && waitingDoc && !styleContinue
+    ? shouldContinueForShellSource({ body: rawBody, waitingBody })
+    : { continue: false, reason: "" };
+  const revisePreview = !authorIsEmployee && waitingDoc && !styleContinue && !shellContinue.continue
+    ? parseReviseRequest(rawBody)
+    : { revise: false, instruction: "" };
+  const assetContinue = !authorIsEmployee && waitingDoc && !styleContinue && !shellContinue.continue
+    ? shouldContinueForPendingAssets({
+      body: rawBody,
+      waitingBody,
+      reviseRequested: revisePreview.revise,
+    })
+    : { continue: false, reason: "" };
+  const figmaAuthContinue = !authorIsEmployee && waitingDoc
+    && !styleContinue && !shellContinue.continue && !assetContinue.continue
+    ? shouldContinueForFigmaAuth({ body: rawBody, waitingBody })
+    : { continue: false, reason: "" };
+  const htmlInteractionContinue = !authorIsEmployee && waitingDoc
+    && !styleContinue && !shellContinue.continue && !assetContinue.continue && !figmaAuthContinue.continue
+    && parseHtmlInteractionContinue(rawBody)
+    ? { continue: true, reason: HTML_INTERACTION_CONTINUE_REASON }
+    : { continue: false, reason: "" };
+  const flowForIntent = flowService(context).itemFlow(workItemId);
+  const bindingForIntent = flowService(context).binding(workItemId);
+  const currentStepForIntent = flowForIntent?.steps.find((entry) => entry.id === bindingForIntent?.stepId);
+  const uiDesignStep = /设计|原型|UI|稿/i.test(String(currentStepForIntent?.name || ""));
+  const buildCodeStep = currentStepForIntent?.role === "build"
+    || /^(?:开发|实现|编码|研发)$/i.test(String(currentStepForIntent?.name || ""));
+  const splitForIntent = buildCodeStep && !uiDesignStep
+    ? flowService(context).splitStatus(workItemId)
+    : null;
+  const recentDiscussion = !authorIsEmployee
+    ? discussionLines(context, workItemId, 8).join("\n")
+    : "";
+  const splitPendingChildren = splitForIntent?.children.length
+    ? pickPendingSplitChildrenForTweak(splitForIntent.children, rawBody, recentDiscussion)
+    : [];
+  const uiTweakInstruction = !authorIsEmployee && waitingDoc && uiDesignStep
+    && !styleContinue && !shellContinue.continue && !assetContinue.continue
+    && !figmaAuthContinue.continue && !htmlInteractionContinue.continue
+    ? resolveUiDesignTweakInstruction(rawBody)
+    : null;
+  const uiTweakContinue = uiTweakInstruction
+    ? { continue: true, reason: expandUiDesignTweakReason(uiTweakInstruction) }
+    : { continue: false, reason: "" };
+  // Build edit cues: unclear asks become a clarification question (no run yet).
+  const rawBuildCue = !authorIsEmployee && buildCodeStep && !uiDesignStep
+    && !styleContinue && !shellContinue.continue && !assetContinue.continue
+    && !figmaAuthContinue.continue && !htmlInteractionContinue.continue
+    && !uiTweakContinue.continue
+    ? resolveBuildCodeTweakInstruction(rawBody)
+    : null;
+  const buildClarify = rawBuildCue
+    ? clarifyOwnerBuildEdit(rawBuildCue, recentDiscussion)
+    : { clearInstruction: null, question: null };
+  const buildTweakInstruction = buildClarify.clearInstruction;
+  const buildClarifyQuestion = buildClarify.question;
+  const buildTweakContinue = buildTweakInstruction && waitingDoc
+    ? { continue: true, reason: expandBuildCodeTweakReason(buildTweakInstruction) }
+    : { continue: false, reason: "" };
+  const buildSplitRework = Boolean(
+    buildTweakInstruction && !waitingDoc && splitPendingChildren.length > 0,
+  );
+  const continueChoice = styleContinue
+    || (shellContinue.continue ? shellContinue.reason : null)
+    || (assetContinue.continue ? assetContinue.reason : null)
+    || (figmaAuthContinue.continue ? figmaAuthContinue.reason : null)
+    || (htmlInteractionContinue.continue ? htmlInteractionContinue.reason : null)
+    || (uiTweakContinue.continue ? uiTweakContinue.reason : null)
+    || (buildTweakContinue.continue ? buildTweakContinue.reason : null);
+  const rejectRequest = !authorIsEmployee && waitingDoc && !continueChoice
+    ? parseRejectRequest(rawBody)
+    : { reject: false, reason: "" };
+  const passRequest = !authorIsEmployee && waitingDoc && !continueChoice && !rejectRequest.reject && !styleWaiting
+    ? parsePassRequest(rawBody, { assetsPending, figmaAuthPending, shellSourcePending })
+    : false;
+  // UI设计稿 / 开发: never markdown-only revise — edits must be continue/run that touch files.
+  const reviseRequest = !authorIsEmployee && waitingDoc && !continueChoice && !rejectRequest.reject && !passRequest
+    && !uiDesignStep && !buildCodeStep
+    ? revisePreview
+    : { revise: false, instruction: "" };
+  const rerunRequested = !authorIsEmployee
+    && !continueChoice
+    && !rejectRequest.reject
+    && !passRequest
+    && !reviseRequest.revise
+    && parseRerunRequest(rawBody);
   const comment = comments.add({
     workItemId,
     authorKind: authorIsEmployee ? "employee" : "human",
     authorId,
-    body: stringParam(params, "body"),
+    body: rawBody,
   });
+  const mentions = Array.isArray(comment.mentions) ? comment.mentions : [];
   const replies: unknown[] = [];
   const failures: Array<{ employeeId: string; error: string }> = [];
-  const asked = comment.mentions.filter((id) => id !== authorId);
-  if (comment.kind !== "note" && !authorIsEmployee && asked.length === 0 && item.assigneeId && item.assigneeId !== authorId) {
-    const assignee = tree.employees.find((entry) => entry.id === item.assigneeId && entry.status === "active");
-    if (assignee) asked.push(assignee.id);
+  const asked = mentions.filter((id) => id !== authorId);
+  if (comment.kind !== "note" && !authorIsEmployee && asked.length === 0) {
+    const respondent = discussionRespondent(context, item.companyId, workItemId);
+    if (respondent && respondent !== authorId) asked.push(respondent);
   }
+  const who = asked[0] || item.assigneeId;
+  // Re-pick after @mentions resolve: @执行人 → 只开跑该子任务；跨端/曾前后端配合 → 两边分开开跑。
+  const stackScope = !authorIsEmployee
+    ? resolveBuildStackScope({
+      text: rawBody,
+      recentDiscussion,
+      children: splitForIntent?.children || [],
+    })
+    : "unknown";
+  const splitEditTargets = splitForIntent?.children.length
+    ? pickPendingSplitChildrenForTweak(
+      splitForIntent.children,
+      rawBody,
+      recentDiscussion,
+      mentions,
+    )
+    : [];
+  const allPendingSplitCount = splitForIntent?.children.length
+    ? pickPendingSplitChildrenForTweak(
+      splitForIntent.children,
+      "改下吧",
+      recentDiscussion,
+      [],
+    ).length
+    : 0;
+  const stageEditDispatch = buildTweakInstruction || (uiDesignStep && uiTweakContinue.continue)
+    ? resolveStageEditDispatch({
+      buildCodeStep,
+      uiDesignStep,
+      hasWaitingDoc: Boolean(waitingDoc),
+      pendingSplitCount: allPendingSplitCount,
+      mentionedPendingCount: mentions.length
+        ? pickPendingSplitChildrenForTweak(splitForIntent?.children || [], rawBody, "", mentions).length
+        : 0,
+      topicMatchedPendingCount: splitEditTargets.length,
+      stackScope,
+    })
+    : { kind: "none" as const };
+
+  const runLifecycle = async (action: LifecycleAction, reason?: string) => {
+    if (!getLifecycle) throw new Error("lifecycle unavailable");
+    const binding = flowService(context).binding(workItemId);
+    if (!binding) throw new Error("这项工作还没有进入流程");
+    await lifecycleAct(getLifecycle(), {
+      companyId: item.companyId,
+      workItemId,
+      action,
+      actorId: authorId,
+      expectedSeq: binding.seq,
+      ...(reason ? { reason } : {}),
+    });
+  };
+
+  // 需求不明确：先讨论确认，再开跑（避免图1那种仍跑整包原子任务）。
+  if (buildClarifyQuestion && !continueChoice && !rejectRequest.reject && !passRequest && !rerunRequested) {
+    if (who) {
+      const clarifyOpts = clarifyQuickRepliesForQuestion(buildClarifyQuestion);
+      const clarifyMarker = encodeClarifyOptions(clarifyOpts);
+      replies.push(comments.add({
+        workItemId,
+        authorKind: "employee",
+        authorId: who,
+        body: clarifyMarker
+          ? `${buildClarifyQuestion}\n\n（也可点上方「点选回复」）\n${clarifyMarker}`
+          : buildClarifyQuestion,
+        replyTo: comment.id,
+        kind: "reply",
+      }));
+    }
+    return { comment, replies, needsClarification: true };
+  }
+  const ownerBuildDirective = buildTweakInstruction || "";
+
+  // 开发调度：拆分子任务 → 路由到执行人开跑；否则 continue 本步；再否则直接 requestRun 本步执行人。
+  if (ownerBuildDirective && stageEditDispatch.kind === "split-children" && splitEditTargets.length) {
+    const started: string[] = [];
+    const scopedBits: string[] = [];
+    try {
+      for (const child of splitEditTargets) {
+        const role = splitChildStackRole(child.title);
+        const childDirective = role
+          ? scopeBuildDirectiveForRole(ownerBuildDirective, role)
+          : ownerBuildDirective;
+        const instruction = expandBuildCodeTweakReason(childDirective);
+        context.store.db
+          .prepare(
+            `UPDATE company_work_items
+             SET state = 'in_progress', paused_at = NULL, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(flowClock.now(), child.id);
+        comments.add({
+          workItemId: child.id,
+          authorKind: "human",
+          authorId,
+          body: `负责人要求改代码（来自父任务讨论）：\n${instruction}`,
+        });
+        await requestRun(context, child.id, { ownerDirective: childDirective });
+        started.push(child.id);
+        const emp = context.company.org.tree(item.companyId).employees
+          .find((entry) => entry.id === child.assigneeId);
+        const whoName = emp?.displayName || child.assigneeId || child.id;
+        scopedBits.push(
+          role === "frontend"
+            ? `${whoName}·前端（页面/调用）`
+            : role === "backend"
+              ? `${whoName}·后端（API/服务）`
+              : whoName,
+        );
+      }
+      if (who) {
+        const how = stageEditDispatch.reason === "mention"
+          ? `已按 @ 路由到具体执行人开跑（${scopedBits.join("、")}）`
+          : stageEditDispatch.reason === "stack"
+            ? `已按跨端需求拆开前后端并行开跑（${scopedBits.join("、")}）；各自只做本侧范围`
+            : stageEditDispatch.reason === "topic"
+              ? `已按改动主题路由到子任务开跑（${scopedBits.join("、")}）`
+              : `已让待验收子任务重新开跑（${scopedBits.join("、")}）`;
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: formatEmployeeReport({
+            headline: `收到。${how}`,
+            summary: `本轮交付：${scopedBits.join("；") || ownerBuildDirective}。不会只回计划。`,
+            next: `同目录有写锁时会排队，完成后各自交稿；仍在「${currentStepForIntent?.name || "开发"}」。`,
+          }),
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, continued: true, reworkedChildIds: started, dispatch: stageEditDispatch };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `想按你的说明改代码并开跑子任务，但没成功：${error instanceof Error ? error.message : String(error)}。可 @具体执行人 再发「改下吧」，或点「重新跑一下」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  // 开发无拆分、也无交稿等待：直接调用本步执行人开跑。
+  if (ownerBuildDirective && stageEditDispatch.kind === "step-run" && item.assigneeId) {
+    const instruction = expandBuildCodeTweakReason(ownerBuildDirective);
+    try {
+      comments.add({
+        workItemId,
+        authorKind: "human",
+        authorId,
+        body: `负责人要求改代码：\n${instruction}`,
+        kind: "reply",
+        replyTo: comment.id,
+      });
+      await requestRun(context, workItemId, { ownerDirective: ownerBuildDirective });
+      if (who) {
+        const emp = context.company.org.tree(item.companyId).employees
+          .find((entry) => entry.id === item.assigneeId);
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `收到。已直接让本步执行人「${emp?.displayName || item.assigneeId}」开跑改代码（不会只回计划）。仍在「${currentStepForIntent?.name || "开发"}」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, continued: true, dispatch: stageEditDispatch };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `想直接开跑本步执行人改代码，但没成功：${error instanceof Error ? error.message : String(error)}。请再发一次「改下吧」或点「重新跑一下」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  //「重新跑一下」must start a run — never fall through to free-form Q&A.
+  if (rerunRequested && getLifecycle) {
+    try {
+      const binding = flowService(context).binding(workItemId);
+      const flow = flowService(context).itemFlow(workItemId);
+      const current = flow?.steps.find((entry) => entry.id === binding?.stepId);
+      const currentName = current?.name || "本步";
+      const pausedRow = context.store.db
+        .prepare(`SELECT paused_at AS pausedAt FROM company_work_items WHERE id = ?`)
+        .get(workItemId) as { pausedAt: string | null } | undefined;
+      const paused = Boolean(pausedRow?.pausedAt);
+      const waiting = Boolean(waitingDoc);
+      const uiStrict = /设计|原型|UI|稿/i.test(currentName);
+      if (waiting) {
+        await runLifecycle("reject", uiStrict ? UI_RERUN_REJECT_REASON : "负责人要求重新跑本步。");
+      } else {
+        await runLifecycle("resume");
+      }
+      if (who) {
+        const how = waiting
+          ? (uiStrict
+            ? "已按新流程退回重做：先可点 HTML 验交互 → 再 Figma 定稿并挂 Prototype（Dev Mode 看样式 + Prototype 看交互）。"
+            : "已退回并重新开跑本步。")
+          : (paused
+            ? "已清除暂停并重新开跑本步。"
+            : "已停止当前执行并重新开跑本步。");
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `收到「重新跑一下」。${how}仍在「${currentName}」，不会跳到流程下一步。跑完会再交一版给你核对。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, resumed: !waiting, rejected: waiting };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `收到「重新跑一下」，但没能开跑：${error instanceof Error ? error.message : String(error)}。也可点绿色「继续／按打回原因重新开跑」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  if (continueChoice && getLifecycle) {
+    try {
+      const binding = flowService(context).binding(workItemId);
+      const flow = flowService(context).itemFlow(workItemId);
+      const current = flow?.steps.find((entry) => entry.id === binding?.stepId);
+      const currentName = current?.name || "本步";
+      await runLifecycle("continue", continueChoice);
+      if (who) {
+        const styleTheme = parseSelectedStyleTheme(continueChoice);
+        const shellPick = parseShellSourceChoice(rawBody);
+        const ack = shellContinue.continue && shellPick
+          ? `收到壳层真源裁定。以对应页为品牌/导航真源，开始在「${currentName}」继续严格档；仍在本步。若还缺 Figma 授权，会先请你点「去授权」。`
+          : figmaAuthContinue.continue
+            ? `收到「已授权」。开始在「${currentName}」按严格档继续：可点 HTML → 人工确认 → Figma 定稿 + Prototype；仍在本步，不会进入方案/开发。做完会再交一版给你核对。`
+            : htmlInteractionContinue.continue
+              ? `收到交互确认。开始在「${currentName}」做 Phase B：按已确认 HTML 出 Figma 高保真并挂 Prototype 蓝线；仍在本步，不会进入方案/开发。做完再交一版。`
+              : uiTweakContinue.continue
+                ? `收到调整要求。开始在「${currentName}」按你的说明改可点 HTML / Figma / Prototype（仍在本步）。改完刷新文件或「打开交互原型」查看，再交一版说明改动。`
+                : buildTweakContinue.continue
+                  ? `收到。开始在「${currentName}」按讨论真正改代码并落盘（不会只回计划）。改完再交一版说明改动与验证方式；仍在本步。`
+                  : assetContinue.continue
+                    ? `收到。开始在「${currentName}」出高保真图并写入工作区；出完会再交一版给你核对。不会离开本步，也不会开始写方案/开发。`
+                    : styleTheme
+                      ? `收到「选${styleTheme.toUpperCase()}」。先按风格 ${styleTheme.toUpperCase()} 出可点 HTML（Phase A）并停住等你确认交互——仍在「${currentName}」，确认前不做 Figma。`
+                      : `收到。按「${continueChoice}」继续「${currentName}」的下一阶段；仍在本步，不会跳到流程下一步。`;
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: ack,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, continued: true };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  if (rejectRequest.reject && getLifecycle) {
+    if (!rejectRequest.reason) {
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: "退回可以，请补一句原因，例如「退回：初批审核页和风格A高保真不一致」。",
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies };
+    }
+    try {
+      await runLifecycle("reject", rejectRequest.reason);
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `好的，已按「${rejectRequest.reason}」退回，我重做。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, rejected: true };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  if (passRequest && getLifecycle) {
+    try {
+      const binding = flowService(context).binding(workItemId);
+      const flow = flowService(context).itemFlow(workItemId);
+      const stepIndex = flow?.steps.findIndex((entry) => entry.id === binding?.stepId) ?? -1;
+      const current = stepIndex >= 0 ? flow?.steps[stepIndex] : null;
+      const nextStep = stepIndex >= 0
+        ? flow?.steps.find((entry) => entry.id === (current?.onPass ?? flow.steps[stepIndex + 1]?.id))
+        : null;
+      const passWhat = describePassConsequence({
+        currentStepName: current?.name,
+        nextStepName: nextStep?.name,
+        nextStepRole: nextStep?.role,
+      });
+      await runLifecycle("pass");
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `已确认「${current?.name || "本步"}」通过。接下来：${passWhat}。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, passed: true };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  //「确认」while still choosing a style — nudge instead of revising or passing.
+  if (!authorIsEmployee && waitingDoc && styleWaiting && parsePassRequest(rawBody) && who) {
+    const binding = flowService(context).binding(workItemId);
+    const flow = flowService(context).itemFlow(workItemId);
+    const stepIndex = flow?.steps.findIndex((entry) => entry.id === binding?.stepId) ?? -1;
+    const current = stepIndex >= 0 ? flow?.steps[stepIndex] : null;
+    const nextStep = stepIndex >= 0
+      ? flow?.steps.find((entry) => entry.id === (current?.onPass ?? flow.steps[stepIndex + 1]?.id))
+      : null;
+    const passWhat = describePassConsequence({
+      currentStepName: current?.name,
+      nextStepName: nextStep?.name,
+      nextStepRole: nextStep?.role,
+    });
+    replies.push(comments.add({
+      workItemId,
+      authorKind: "employee",
+      authorId: who,
+      body: `还在「${current?.name || "本步"}」等你选风格，不能直接过关。回「选A/B/C」→ 按该风格继续本步；图与风格满意后再回「确认」→ ${passWhat}。`,
+      replyTo: comment.id,
+      kind: "reply",
+    }));
+    return { comment, replies };
+  }
+
+  // Soft「确认」while images are pending but continue could not run — explain, don't pass.
+  if (!authorIsEmployee && waitingDoc && assetsPending && parsePassRequest(rawBody) && who) {
+    const binding = flowService(context).binding(workItemId);
+    const flow = flowService(context).itemFlow(workItemId);
+    const stepIndex = flow?.steps.findIndex((entry) => entry.id === binding?.stepId) ?? -1;
+    const current = stepIndex >= 0 ? flow?.steps[stepIndex] : null;
+    const nextStep = stepIndex >= 0
+      ? flow?.steps.find((entry) => entry.id === (current?.onPass ?? flow.steps[stepIndex + 1]?.id))
+      : null;
+    const nextName = nextStep?.name || "下一步";
+    replies.push(comments.add({
+      workItemId,
+      authorKind: "employee",
+      authorId: who,
+      body: `图片还没落盘，普通「确认」不会进入「${nextName}」。回「生成图片」→ 本步出图；只有想跳过出图硬进「${nextName}」时才回「确认通过」。`,
+      replyTo: comment.id,
+      kind: "reply",
+    }));
+    return { comment, replies };
+  }
+
+  // UI设计稿 hard rule: edit-like messages must continue/run and change HTML/Figma — never chat-only.
+  if (
+    !authorIsEmployee
+    && waitingDoc
+    && uiDesignStep
+    && getLifecycle
+    && !continueChoice
+    && !rejectRequest.reject
+    && !passRequest
+    && !rerunRequested
+    && comment.kind !== "note"
+    && !isUiDesignPureQuestion(rawBody)
+  ) {
+    const instruction = resolveUiDesignTweakInstruction(rawBody)
+      || String(rawBody || "").trim()
+      || "按负责人刚才的对话要求改可点 HTML 与 Figma/Prototype，必须落盘生效。";
+    try {
+      const currentName = currentStepForIntent?.name || "本步";
+      await runLifecycle("continue", expandUiDesignTweakReason(instruction));
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `收到。开始在「${currentName}」按你的说明改可点 HTML / Figma / Prototype（必须落盘生效，不会只聊天）。改完请刷新文件或「打开交互原型」查看，我会再交一版。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, continued: true };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `想按你的说明改 HTML/Figma，但没开跑成功：${error instanceof Error ? error.message : String(error)}。请再发一次「改交互：…」或点「重新跑一下」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  // 开发 hard rule: edit-like messages must continue/run and change product code — never plan-only chat.
+  if (
+    !authorIsEmployee
+    && buildCodeStep
+    && !uiDesignStep
+    && (waitingDoc || splitPendingChildren.length > 0)
+    && !continueChoice
+    && !buildSplitRework
+    && !rejectRequest.reject
+    && !passRequest
+    && !rerunRequested
+    && comment.kind !== "note"
+    && !isBuildCodePureQuestion(rawBody)
+  ) {
+    const instruction = resolveBuildCodeTweakInstruction(rawBody)
+      || String(rawBody || "").trim()
+      || "按负责人刚才的对话要求改产品代码，必须落盘生效。";
+    try {
+      const currentName = currentStepForIntent?.name || "本步";
+      if (waitingDoc && getLifecycle) {
+        await runLifecycle("continue", expandBuildCodeTweakReason(instruction));
+      } else {
+        const fallbackTargets = pickPendingSplitChildrenForTweak(
+          splitPendingChildren,
+          rawBody,
+          recentDiscussion,
+          mentions,
+        );
+        const targets = fallbackTargets.length ? fallbackTargets : splitPendingChildren;
+        const scopedBits: string[] = [];
+        for (const child of targets) {
+          const role = splitChildStackRole(child.title);
+          const childDirective = role
+            ? scopeBuildDirectiveForRole(instruction, role)
+            : instruction;
+          const reason = expandBuildCodeTweakReason(childDirective);
+          context.store.db
+            .prepare(
+              `UPDATE company_work_items
+               SET state = 'in_progress', paused_at = NULL, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(flowClock.now(), child.id);
+          comments.add({
+            workItemId: child.id,
+            authorKind: "human",
+            authorId,
+            body: `负责人要求改代码（来自父任务讨论）：\n${reason}`,
+          });
+          await requestRun(context, child.id, { ownerDirective: childDirective });
+          const emp = context.company.org.tree(item.companyId).employees
+            .find((entry) => entry.id === child.assigneeId);
+          scopedBits.push(
+            role === "frontend"
+              ? `${emp?.displayName || child.assigneeId || child.id}·前端`
+              : role === "backend"
+                ? `${emp?.displayName || child.assigneeId || child.id}·后端`
+                : (emp?.displayName || child.assigneeId || child.id),
+          );
+        }
+        if (who) {
+          const joint = targets.length >= 2
+            && targets.some((c) => splitChildStackRole(c.title) === "frontend")
+            && targets.some((c) => splitChildStackRole(c.title) === "backend");
+          replies.push(comments.add({
+            workItemId,
+            authorKind: "employee",
+            authorId: who,
+            body: formatEmployeeReport({
+              headline: joint
+                ? `收到。已拆开前后端并行开跑（${scopedBits.join("、")}）；各自只做本侧范围`
+                : `收到。已让待验收子任务重新开跑（${scopedBits.join("、")}）`,
+              summary: "不会只回计划。",
+              next: `改完各自交稿；仍在「${currentName}」。`,
+            }),
+            replyTo: comment.id,
+            kind: "reply",
+          }));
+        }
+        return { comment, replies, continued: true };
+      }
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `收到。开始在「${currentName}」按你的说明改代码并落盘（不会只回计划）。改完我会再交一版说明改动与验证方式。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, continued: true };
+    } catch (error) {
+      failures.push({ employeeId: who || "system", error: error instanceof Error ? error.message : String(error) });
+      if (who) {
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: who,
+          body: `想按你的说明改代码，但没开跑成功：${error instanceof Error ? error.message : String(error)}。请再发一次「改下吧」或点「重新跑一下」。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      }
+      return { comment, replies, ...(failures.length ? { failures } : {}) };
+    }
+  }
+
+  // Last guard: edit cues must never fall through to plan-only chat on 开发.
+  if (
+    !authorIsEmployee
+    && buildCodeStep
+    && !uiDesignStep
+    && comment.kind !== "note"
+    && !isBuildCodePureQuestion(rawBody)
+    && resolveBuildCodeTweakInstruction(rawBody)
+    && who
+  ) {
+    replies.push(comments.add({
+      workItemId,
+      authorKind: "employee",
+      authorId: who,
+      body: "这条是改代码要求，但我这边没能开跑（可能没有待确认交稿、也没有可重做的子任务）。请点「重新跑一下」，或先让子任务交稿后再回「改下吧」。",
+      replyTo: comment.id,
+      kind: "reply",
+    }));
+    return { comment, replies };
+  }
+
+  let revised = false;
   for (const employeeId of asked) {
     const denied = employeeAccessDenied(context, item.companyId, employeeId, authorIsEmployee ? authorId : null);
     if (denied) {
@@ -2827,13 +4328,68 @@ async function addWorkComment(
       continue;
     }
     try {
-      const body = await employeeReply(context, item, employeeId, comment.body, generateDraft);
-      replies.push(comments.add({ workItemId, authorKind: "employee", authorId: employeeId, body, replyTo: comment.id, kind: "reply" }));
+      if (reviseRequest.revise) {
+        const result = await employeeReviseWaitingDocument(
+          context,
+          item,
+          employeeId,
+          reviseRequest.instruction,
+          generateDraft,
+        );
+        revised = result.revised;
+        let replyBody = result.reply;
+        let continuedAfterRevise = false;
+        if (result.revised && result.assetsPending && getLifecycle) {
+          try {
+            await runLifecycle("continue", GENERATE_PENDING_ASSETS_REASON);
+            continuedAfterRevise = true;
+            const note = reviseRequest.instruction
+              ? `（${reviseRequest.instruction.slice(0, 40)}）`
+              : "";
+            const passWhat = describePassConsequence(nextStepContext(context, workItemId));
+            replyBody = `已按讨论改好文案${note}，并开始本步出图（不会跳流程）。出图后再交一版；满意后回「确认」→ ${passWhat}。`;
+          } catch (error) {
+            failures.push({
+              employeeId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: employeeId,
+          body: replyBody,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+        if (continuedAfterRevise) {
+          return { comment, replies, revised: true, continued: true, ...(failures.length ? { failures } : {}) };
+        }
+      } else {
+        const body = await employeeReply(context, item, employeeId, comment.body, generateDraft);
+        replies.push(comments.add({ workItemId, authorKind: "employee", authorId: employeeId, body, replyTo: comment.id, kind: "reply" }));
+      }
     } catch (error) {
-      failures.push({ employeeId, error: error instanceof Error ? error.message : String(error) });
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push({ employeeId, error: message });
+      // Leave a visible reply so the thread does not look like "没人回复".
+      try {
+        const short = message.length > 240 ? `${message.slice(0, 240)}…` : message;
+        replies.push(comments.add({
+          workItemId,
+          authorKind: "employee",
+          authorId: employeeId,
+          body: `这次没能完成：${short}\n请检查该员工的运行时/模型（Cursor 登录或 Forge 余额），或换一位员工再 @ 一次。`,
+          replyTo: comment.id,
+          kind: "reply",
+        }));
+      } catch {
+        /* ignore secondary comment failure */
+      }
     }
   }
-  return { comment, replies, ...(failures.length ? { failures } : {}) };
+  return { comment, replies, ...(revised ? { revised: true } : {}), ...(failures.length ? { failures } : {}) };
 }
 
 async function employeeReply(
@@ -2851,8 +4407,11 @@ async function employeeReply(
   const accepted = (kind: "spec" | "plan") =>
     artifacts.find((row) => row.kind === kind && row.status === "accepted")?.content ?? "（尚未确认）";
   const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+  const waiting = currentWaitingOutput(context, item.id);
   const prompt = [
     `你是数字员工「${employee?.displayName ?? employeeId}」，岗位：${position?.title ?? capability.role ?? "员工"}。`,
+    ...(capability.role ? [`人才包角色：${capability.role}`] : []),
+    ...(capability.skills.length ? [`技能包：${capability.skills.join("、")}`] : []),
     ...(capability.systemPrompt ? ["", "## 你的工作要求", clip(capability.systemPrompt, 2_000)] : []),
     "",
     "## 工作项",
@@ -2869,12 +4428,139 @@ async function employeeReply(
     "## 要回答的消息",
     clip(question, 2_000),
     "",
-    "用中文简洁回答，只基于上面的信息和你的岗位经验。不要声称已经修改了代码或完成了工作；需要动手时，说明建议的下一步。",
+    "用中文简洁回答，只基于上面的信息和你的岗位经验。不要声称已经改好了文档、代码或完成了工作。",
+    waiting
+      ? [
+        "当前有待确认稿：最多 3 句对齐改法；禁止贴修改清单、全文草稿、diff，也不要让对方「落实/补填」一堆事项。",
+        "不要声称系统正在改稿或已经改好；对方要改稿时应说「改吧」或点「按讨论修改」。缺信息时用一句话问一个关键问题即可。",
+      ].join("")
+      : "需要动手时，用一两句说明建议的下一步即可。",
   ].join("\n");
-  const model = employee?.profile?.modelProfileId;
-  const text = (generateDraft ? await generateDraft(prompt, model) : await generateCompanyDraft(prompt, model)).trim();
+  const modelProfileId = employee?.profile?.modelProfileId;
+  const text = (
+    generateDraft
+      ? await generateDraft(prompt, modelProfileId)
+      : await generateEmployeeDraft(prompt, modelProfileId, { purpose: "discussion", timeoutMs: 180_000 })
+  ).trim();
   if (!text) throw new Error("empty reply");
-  return text.slice(0, 4_000);
+  return text.slice(0, 400);
+}
+
+function currentWaitingOutput(
+  context: ForgeDaemonContext,
+  workItemId: string,
+): { step: FlowStep; output: NonNullable<ReturnType<LifecycleStore["latest"]>> } | null {
+  const flows = flowService(context);
+  const binding = flows.binding(workItemId);
+  if (!binding?.stepId) return null;
+  const flow = flows.itemFlow(workItemId);
+  const step = flow?.steps.find((entry) => entry.id === binding.stepId);
+  if (!step?.confirm || step.role === "decision" || step.role === "acceptance") return null;
+  const lifecycle = new LifecycleStore(context.store.db, flowClock);
+  const output = lifecycle.latest(workItemId, step.id);
+  if (!output || output.status !== "waiting") return null;
+  return { step, output };
+}
+
+/** Apply agreed discussion edits onto the waiting confirmable document. */
+async function employeeReviseWaitingDocument(
+  context: ForgeDaemonContext,
+  item: ReturnType<typeof getWorkItem>,
+  employeeId: string,
+  instruction: string,
+  generateDraft?: (prompt: string, model?: string) => Promise<string>,
+): Promise<{ revised: boolean; reply: string; assetsPending: boolean }> {
+  const waiting = currentWaitingOutput(context, item.id);
+  if (!waiting) {
+    return {
+      revised: false,
+      reply: "现在没有待你确认的产出物可改。先等员工交稿，或确认这一步后再说。",
+      assetsPending: false,
+    };
+  }
+  const tree = context.company.org.tree(item.companyId);
+  const employee = tree.employees.find((entry) => entry.id === employeeId);
+  const capability = await employeeCapabilityFor(context, employee);
+  const position = tree.positions.find((entry) => entry.id === employee?.positionId);
+  const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+  const talent = toDraftTalentPack(capability);
+  const sections = waiting.step.output?.sections || [];
+  const prompt = [
+    `你是数字员工「${employee?.displayName ?? employeeId}」（${position?.title ?? talent.role ?? "员工"}）。负责人已确认讨论内容，请直接改写当前待确认的「${waiting.output!.title}」。`,
+    ...(talent.role ? [`人才包角色：${talent.role}`] : []),
+    ...((talent.skills || []).length ? [`技能包：${(talent.skills || []).join("、")}`] : []),
+    ...((talent.qualityGates || []).length ? [`质量门：${(talent.qualityGates || []).join("；")}`] : []),
+    ...((talent.methodology || []).length ? [`方法论：${(talent.methodology || []).join("；")}`] : []),
+    ...(talent.systemPrompt ? ["", "## 人才包要求", clip(talent.systemPrompt, 2_000)] : []),
+    "",
+    "## 工作",
+    `标题：${item.title}`,
+    `问题：${clip(item.problem, 1_200)}`,
+    `预期结果：${clip(item.expectedOutcome, 600)}`,
+    ...(waiting.step.instructions ? ["", "## 本步骤要求", waiting.step.instructions] : []),
+    ...(sections.length
+      ? ["", "## 必须保留的小节（二级标题，按顺序）", ...sections.map((section) => `- ${section}`)]
+      : []),
+    "",
+    "## 当前待确认稿",
+    clip(waiting.output!.bodyMd, 16_000),
+    "",
+    "## 讨论记录（按此修改）",
+    ...discussionLines(context, item.id, 20),
+    ...(instruction ? ["", "## 本次额外修改说明", clip(instruction, 2_000)] : []),
+    "",
+    "## 输出要求",
+    "只输出改好后的完整 Markdown 正文，不要寒暄、不要 diff、不要用代码围栏包裹全文。",
+    "保留原有正确内容；只改讨论里达成一致的部分。不确定的仍写「待确认」。",
+    "若讨论要求补新风格高保真/图片且工作区尚未写入对应文件：必须在「当前阶段与结论」写明「图片文件尚未落盘」「未生成不得视为已交付」，并点名待生成的 theme 路径（如 theme-d / theme-e）。不要写成已交付。",
+    "流程规定的小节结构优先于文风习惯；原稿小节与上面不一致时，按上面的小节重排。",
+    ...DOC_META_RULES,
+    ...(waiting.step.role === "spec" ? SPEC_DRAFT_RULES : []),
+  ].join("\n");
+  const modelProfileId = employee?.profile?.modelProfileId;
+  const body = (
+    generateDraft
+      ? await generateDraft(prompt, modelProfileId)
+      : await generateEmployeeDraft(prompt, modelProfileId, { purpose: "document" })
+  ).trim();
+  if (!body) throw new Error("empty revise");
+  const lifecycle = new LifecycleStore(context.store.db, flowClock);
+  lifecycle.reviseWaitingOutput(item.id, waiting.step.id, body);
+  // Fixed short ack — a second model call was producing long "落实清单" noise.
+  const pending = waitingForPendingAssets(body);
+  const passWhat = describePassConsequence(nextStepContext(context, item.id));
+  const stepName = waiting.step.name || waiting.output!.title;
+  const reply = pending
+    ? (
+      instruction
+        ? `已按讨论改好「${waiting.output!.title}」文案（${clip(instruction, 40)}）。图还没齐：回「生成图片」→ 本步出图（不会${passWhat}）；不要回「确认」以为能出图。`
+        : `已按讨论改好「${waiting.output!.title}」文案。图还没齐：回「生成图片」→ 本步出图（不会${passWhat}）；不要回「确认」以为能出图。`
+    )
+    : (
+      instruction
+        ? `已按讨论改好「${waiting.output!.title}」（${clip(instruction, 40)}）。请放大阅读核对；回「确认」→ ${passWhat}；回「改下吧」→ 继续改「${stepName}」，不跳流程。`
+        : `已按讨论改好「${waiting.output!.title}」。请放大阅读核对；回「确认」→ ${passWhat}；回「改下吧」→ 继续改「${stepName}」，不跳流程。「确认」不是再出图。`
+    );
+  return { revised: true, reply, assetsPending: pending };
+}
+
+function nextStepContext(context: ForgeDaemonContext, workItemId: string): {
+  currentStepName?: string;
+  nextStepName?: string;
+  nextStepRole?: string | null;
+} {
+  const binding = flowService(context).binding(workItemId);
+  const flow = flowService(context).itemFlow(workItemId);
+  const stepIndex = flow?.steps.findIndex((entry) => entry.id === binding?.stepId) ?? -1;
+  const current = stepIndex >= 0 ? flow?.steps[stepIndex] : null;
+  const nextStep = stepIndex >= 0
+    ? flow?.steps.find((entry) => entry.id === (current?.onPass ?? flow.steps[stepIndex + 1]?.id))
+    : null;
+  return {
+    currentStepName: current?.name,
+    nextStepName: nextStep?.name,
+    nextStepRole: nextStep?.role,
+  };
 }
 
 /** Latest document from each step, so a reply can see a spec that is still waiting for confirmation. */

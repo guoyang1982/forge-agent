@@ -132,6 +132,23 @@ describe("AutomationGovernanceService local bootstrap", () => {
     expect(fx.governance.migrateExisting([fx.automation])).toBe(0);
   });
 
+  it("reuses an already-registered workspace path instead of conflicting", () => {
+    const fx = fixture();
+    fx.governance.ensureLocalPolicy();
+    const sharedId = "company-workspace:shared";
+    fx.workspaces.registerWorkspace({
+      id: sharedId,
+      rootPath: fx.automation.cwd,
+      label: "Company shared",
+    });
+    const grantId = fx.governance.authorize(fx.automation);
+    expect(grantId).toBe(fx.grantId);
+    const scope = fx.db
+      .prepare("SELECT resource_scope_json AS scope FROM core_grants WHERE id = ?")
+      .get(fx.grantId) as { scope: string };
+    expect(JSON.parse(scope.scope).resourceIds).toContain(sharedId);
+  });
+
   it("rejects an existing grant scoped to a different workspace", async () => {
     const fx = fixture();
     fx.seedExternalGrant("automation-workspace:other");
@@ -276,11 +293,12 @@ function fixture(input: { model?: string } = {}) {
     ...(input.model ? { model: input.model } : {}),
   });
   const profiles = new AgentProfileStore(forgeStore.db);
+  const workspaces = new WorkspaceGroupService(forgeStore.db);
   const governance = new AutomationGovernanceService(
     forgeStore.db,
     profiles,
     new BudgetLedgerService(forgeStore.db),
-    new WorkspaceGroupService(forgeStore.db),
+    workspaces,
     new ValidationService(forgeStore.db, createProductionValidatorRegistry()),
   );
   const definition: DurableWorkflowDefinition = {
@@ -301,6 +319,7 @@ function fixture(input: { model?: string } = {}) {
   return {
     governance,
     profiles,
+    workspaces,
     db: forgeStore.db,
     automation,
     definition,

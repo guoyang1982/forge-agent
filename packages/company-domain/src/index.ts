@@ -11,6 +11,7 @@ export {
   pickDefaultAssigneeId,
   pickDefaultDrafterId,
 } from "./draft-assignment.js";
+export type { DraftTalentPack, DrafterRef, DraftSource } from "./draft-assignment.js";
 export {
   buildReviewPreviewPrompt,
   composeReviewPreview,
@@ -51,6 +52,10 @@ export {
 } from "./employee-access.js";
 export {
   FLOW_TEMPLATES,
+  SPEC_STEP_INSTRUCTIONS,
+  PLAN_STEP_INSTRUCTIONS,
+  BUILD_STEP_INSTRUCTIONS,
+  REVIEW_STEP_INSTRUCTIONS,
   FlowError,
   FlowService,
   FlowStepMovedError,
@@ -69,8 +74,27 @@ export {
 } from "./flow-service.js";
 export {
   applyCompanyRunTerminalEvent,
+  bodyHasFigmaDeliveryLink,
+  buildCompanyRunHeadline,
   buildCompanyRunMessage,
+  expandStyleContinueReason,
+  hasUiRestoreFigmaSkill,
+  parseSelectedStyleTheme,
+  UI_RESTORE_FIGMA_SKILL,
 } from "./company-run.js";
+export type { CompanyRunMessageInput } from "./company-run.js";
+export {
+  BUILD_HANDOFF_SECTION_TITLES,
+  BUILD_SYNCED_PLAN_SECTION,
+  BUILD_SYNCED_SPEC_SECTION,
+  extractBuildSyncedDocs,
+  extractSyncedDocSection,
+} from "./build-doc-sync.js";
+export {
+  formatFigmaRestoreGateErrors,
+  validateStrictFigmaRestoreDelivery,
+} from "./figma-restore-gate.js";
+export type { FigmaRestoreGateIssue, FigmaRestoreGateResult } from "./figma-restore-gate.js";
 export {
   capabilityNeedsTemplateFill,
   resolveEmployeeCapability,
@@ -78,9 +102,21 @@ export {
 } from "./employee-capability.js";
 export type { EmployeeCapability } from "./employee-capability.js";
 export {
+  EMPLOYEE_RUNTIME_PROVIDERS,
+  employeeRunRuntime,
+  forgeDraftModelId,
+  formatEmployeeRuntime,
+  isEmployeeRuntimeProvider,
+  parseEmployeeRuntime,
+} from "./employee-runtime.js";
+export type { EmployeeRuntimeBinding, EmployeeRuntimeProvider } from "./employee-runtime.js";
+export {
   listRecentEmployeeMemories,
+  practiceNote,
   recallEmployeeMemories,
+  recallEmployeePractice,
   rememberEmployeeMemory,
+  rememberEmployeePractice,
 } from "./employee-memory.js";
 export type { EmployeeMemory, EmployeeMemoryKind } from "./employee-memory.js";
 export { companyRunAutoApply } from "./employee-run-policy.js";

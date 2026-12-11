@@ -901,6 +901,59 @@ export class ExecutionStore {
     return waitId;
   }
 
+  /**
+   * Seal a parked manual_review wait as succeeded (e.g. agent already wrote
+   * final text before daemon restart). Attempt may already be abandoned.
+   */
+  completeWaitingStepAsSucceeded(
+    runId: string,
+    stepId: string,
+    outputRef: string,
+    now: string,
+  ): void {
+    this.runInTransaction(() => {
+      const wait = this.getActiveWait(runId, stepId);
+      if (wait) {
+        this.db
+          .prepare(
+            `UPDATE core_step_waits
+             SET state = 'resolved', resolved_at = ?, payload_json = ?
+             WHERE id = ? AND state = 'waiting'`,
+          )
+          .run(
+            now,
+            JSON.stringify({ reason: "recovered_final_text", outputRef }),
+            wait.id,
+          );
+      }
+      const step = this.getStep(runId, stepId);
+      if (!step) throw new Error(`step not found: ${stepId}`);
+      if (step.state !== "waiting" && step.state !== "succeeded") {
+        throw new Error(`step ${stepId} is ${step.state}, expected waiting`);
+      }
+      if (step.state === "waiting") {
+        const resolved = transitionStep(step.state, "succeeded");
+        this.db
+          .prepare(
+            `UPDATE core_steps SET state = ?, updated_at = ? WHERE run_id = ? AND id = ?`,
+          )
+          .run(resolved, now, runId, stepId);
+        const run = this.getRun(runId);
+        if (run) {
+          this.emitRunEvent(
+            run.spec,
+            stepEventType(resolved),
+            now,
+            { stepId },
+            { outputRef },
+          );
+        }
+      }
+      this.promoteDependentSteps(runId, stepId, now);
+      this.refreshRunState(runId, now);
+    });
+  }
+
   abandonAttemptForManualReview(attemptId: string, now: string): void {
     this.runInTransaction(() => {
       const attempt = this.db

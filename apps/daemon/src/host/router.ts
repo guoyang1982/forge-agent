@@ -95,6 +95,8 @@ function normalizeRpcError(error: unknown, correlationId: string): RpcFaultError
   if (explicitFault) {
     return new RpcFaultError(withCorrelationId(explicitFault, correlationId));
   }
+  const detail = error instanceof Error ? error.stack || error.message : String(error);
+  console.error(`[forge] RPC handler failed (${correlationId}):`, detail);
   return new RpcFaultError(
     rpcFault("INTERNAL_ERROR", "Internal RPC error", { correlationId }),
   );

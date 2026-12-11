@@ -350,6 +350,17 @@ const productionExecution = createProductionExecutionComposition({
       );
     }
     if (event.runId && (event.type === "run.succeeded" || event.type === "run.failed" || event.type === "run.cancelled")) {
+      // Company runs acquire a write lease before create; always free it on
+      // terminal so split siblings sharing the same cwd can start.
+      try {
+        workspaceLeases.releaseByRunId(
+          event.runId,
+          event.type === "run.succeeded" ? "run succeeded" : event.type === "run.cancelled" ? "run cancelled" : "run failed",
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[forge:company] release lease failed runId=${event.runId}: ${message}`);
+      }
       void notifyCompanyLifecycleRunTerminal(event.runId, event.type === "run.succeeded" ? "succeeded" : "failed").catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`[forge:company] lifecycle run hook failed runId=${event.runId}: ${message}`);

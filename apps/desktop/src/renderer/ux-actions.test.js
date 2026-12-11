@@ -1647,23 +1647,21 @@ describe("long Claude Code / live-response lines", () => {
   });
 });
 
-describe("compact modified-files list", () => {
-  it("hugs file rows instead of stretching status across the timeline", () => {
+describe("wide modified-files list", () => {
+  it("stretches file rows across the card like a Files Changed panel", () => {
     const css = readFileSync(join(here, "styles.css"), "utf-8");
     const bar = css.match(/^\.run-files-changed-bar\s*\{[^}]+\}/m)?.[0] ?? "";
     const list = css.match(/^\.modified-files-list\s*\{[^}]+\}/m)?.[0] ?? "";
     const btn = css.match(/^\.modified-file-btn\s*\{[^}]+\}/m)?.[0] ?? "";
     const status = css.match(/^\.modified-file-status\s*\{[^}]+\}/m)?.[0] ?? "";
 
-    expect(bar).toMatch(/width:\s*fit-content/);
-    expect(bar).toMatch(/max-width:\s*100%/);
-    expect(list).toMatch(/align-items:\s*flex-start/);
-    expect(btn).toMatch(/width:\s*auto/);
-    expect(btn).toMatch(/max-width:\s*100%/);
-    expect(btn).toMatch(/justify-content:\s*flex-start/);
-    expect(btn).not.toMatch(/justify-content:\s*space-between/);
-    expect(btn).not.toMatch(/(?<!max-)width:\s*100%/);
-    expect(status).toMatch(/border-radius:\s*999px/);
+    expect(bar).toMatch(/(?<!max-)width:\s*100%/);
+    expect(bar).toMatch(/max-width:\s*min\(720px,\s*100%\)/);
+    expect(list).toMatch(/align-items:\s*stretch/);
+    expect(list).toMatch(/(?<!max-)width:\s*100%/);
+    expect(btn).toMatch(/(?<!max-)width:\s*100%/);
+    expect(btn).toMatch(/justify-content:\s*space-between/);
+    expect(status).toMatch(/margin-left:\s*auto/);
   });
 });
 

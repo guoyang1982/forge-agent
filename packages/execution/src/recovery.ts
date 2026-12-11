@@ -1,6 +1,7 @@
 import type { ExecutionClock } from "./clock.js";
 import type { StepExecutorRegistry } from "./executor-types.js";
 import type { ExecutionStore } from "./store.js";
+import { FORGE_AGENT_STEP_KIND } from "./forge-agent-adapter.js";
 
 export class ExecutionRecovery {
   constructor(
@@ -18,7 +19,13 @@ export class ExecutionRecovery {
       }
 
       const executor = this.registry.get(step.kind);
-      if (step.idempotencyKey && executor?.reconcile) {
+      // forge.agent often has no idempotencyKey (session id assigned mid-run).
+      // Still reconcile so a finished reply is not parked as silent manual_review.
+      const shouldReconcile = Boolean(
+        executor?.reconcile
+        && (step.idempotencyKey || step.kind === FORGE_AGENT_STEP_KIND),
+      );
+      if (shouldReconcile && executor?.reconcile) {
         const outcome = await executor.reconcile({
           runId: attempt.runId,
           stepId: attempt.stepId,

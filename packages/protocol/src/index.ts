@@ -85,6 +85,11 @@ export type SessionHookSource = "startup" | "resume" | "clear" | "compact";
 
 export interface AutomationRunContext {
   name?: string;
+  /**
+   * Short user-visible preview for the execution timeline ("开始执行: …").
+   * When set, preferred over the full agent message dump.
+   */
+  preview?: string;
   schedule?: { cron: string; timezone: string };
   notification?: { channelKind: "ilink" | "feishu" | "dingtalk" | "http" };
 }

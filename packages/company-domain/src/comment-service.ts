@@ -58,16 +58,17 @@ export class CommentService {
   ) {}
 
   list(workItemId: string, limit = 200): WorkComment[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT id, work_item_id AS workItemId, author_kind AS authorKind, author_id AS authorId,
-                  kind, body, mentions_json AS mentionsJson, reply_to AS replyTo, created_at AS createdAt
-           FROM company_work_comments WHERE work_item_id = ?
-           ORDER BY created_at, rowid LIMIT ?`,
-        )
-        .all(workItemId, limit) as Row[]
-    ).map(toComment);
+    // Keep the newest slice. Oldest-first LIMIT hid fresh replies once a
+    // thread passed 200 comments, so the desk kept showing「正在回答」.
+    const rows = this.db
+      .prepare(
+        `SELECT id, work_item_id AS workItemId, author_kind AS authorKind, author_id AS authorId,
+                kind, body, mentions_json AS mentionsJson, reply_to AS replyTo, created_at AS createdAt
+         FROM company_work_comments WHERE work_item_id = ?
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(workItemId, limit) as Row[];
+    return rows.reverse().map(toComment);
   }
 
   add(input: {
@@ -89,6 +90,7 @@ export class CommentService {
     const kind: WorkCommentKind = input.kind ?? (isNote ? "note" : "comment");
     const mentions = kind === "comment" ? this.resolveMentions(item.companyId, body) : [];
     const id = newCompanyId("comment");
+    const createdAt = this.clock.now();
     this.db
       .prepare(
         `INSERT INTO company_work_comments
@@ -105,9 +107,21 @@ export class CommentService {
         body,
         JSON.stringify(mentions),
         input.replyTo ?? null,
-        this.clock.now(),
+        createdAt,
       );
-    return this.list(input.workItemId).find((comment) => comment.id === id)!;
+    // Return the inserted row directly — do not re-list with LIMIT, or a busy
+    // thread (>200 comments) loses the newest row and callers crash on `.mentions`.
+    return {
+      id,
+      workItemId: input.workItemId,
+      authorKind: input.authorKind,
+      authorId: input.authorId,
+      kind,
+      body,
+      mentions,
+      replyTo: input.replyTo ?? null,
+      createdAt,
+    };
   }
 
   /** Longest display names first, so "@苏衡衡" does not match "苏衡". Self-mentions are kept; callers decide. */

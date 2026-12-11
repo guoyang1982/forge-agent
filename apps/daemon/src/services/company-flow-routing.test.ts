@@ -19,7 +19,10 @@ describe("department routing", () => {
     const prompt = buildRoutingPrompt(input);
     expect(prompt).toContain("id=emp_b · 苏衡 · 执行工程师 · 进行中 0 项");
     expect(prompt).toContain('"employeeId"');
-    expect(buildRoutingPrompt(input, { split: true })).toContain('"assignments"');
+    const split = buildRoutingPrompt(input, { split: true });
+    expect(split).toContain('"assignments"');
+    expect(split).toContain("frontend/backend");
+    expect(split).toContain("前端工程师");
   });
 
   it("accepts only roster members", () => {

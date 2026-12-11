@@ -16,6 +16,7 @@ export interface WorkspaceFilePreview {
 export function buildDeliveryTrace(
   db: Database.Database,
   workItemId: string,
+  options?: { includeWorkspaceFiles?: boolean },
 ): DeliveryTrace {
   const accepted = db
     .prepare(
@@ -135,7 +136,11 @@ export function buildDeliveryTrace(
     validations: validationRows,
     evidence,
     outputs: [...outputs, ...readRunOutputs(db, linkedRunIds, outputs)],
-    workspaceFiles: readWorkspaceFiles(db, linkedRunIds),
+    // Written-file paths are recovered by scanning every event on the run.
+    // A company with millions of events makes that too slow for a list refresh.
+    workspaceFiles: options?.includeWorkspaceFiles === false
+      ? []
+      : readWorkspaceFiles(db, linkedRunIds),
   };
 }
 

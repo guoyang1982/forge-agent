@@ -172,10 +172,53 @@ export class WorkGates {
     return this.requireAccepted(workItemId, "plan", "plan not accepted");
   }
 
+  /**
+   * Anchor for linking a company run. Implementation (build/review) needs an
+   * accepted plan; custom pre-plan steps (e.g. UI design) may link against an
+   * accepted spec when no plan exists yet. A solo assignment has neither, and
+   * runs from the brief (`allowBriefAnchor` returns null).
+   */
+  assertLinkedRunAllowed(
+    workItemId: string,
+    options?: { allowSpecAnchor?: boolean; allowBriefAnchor?: boolean },
+  ): WorkArtifact | null {
+    const plan = this.db
+      .prepare(
+        `SELECT id, company_id AS companyId, work_item_id AS workItemId,
+          kind, version, status, content, content_hash AS contentHash,
+          workspace_path AS workspacePath, accepted_at AS acceptedAt,
+          accepted_by AS acceptedBy
+        FROM company_work_artifacts
+        WHERE work_item_id = ? AND kind = 'plan' AND status = 'accepted'
+        ORDER BY version DESC
+        LIMIT 1`,
+      )
+      .get(workItemId) as WorkArtifact | undefined;
+    if (plan) return plan;
+    if (options?.allowSpecAnchor) {
+      const spec = this.db
+        .prepare(
+          `SELECT id, company_id AS companyId, work_item_id AS workItemId,
+            kind, version, status, content, content_hash AS contentHash,
+            workspace_path AS workspacePath, accepted_at AS acceptedAt,
+            accepted_by AS acceptedBy
+          FROM company_work_artifacts
+          WHERE work_item_id = ? AND kind = 'spec' AND status = 'accepted'
+          ORDER BY version DESC
+          LIMIT 1`,
+        )
+        .get(workItemId) as WorkArtifact | undefined;
+      if (spec) return spec;
+      if (!options.allowBriefAnchor) throw new Error("spec not accepted");
+    }
+    if (options?.allowBriefAnchor) return null;
+    throw new Error("plan not accepted");
+  }
+
   linkRun(input: {
     workItemId: string;
     runId: string;
-    planArtifactId: string;
+    planArtifactId: string | null;
   }): void {
     this.db.transaction(() => {
       const item = this.getWorkItem(input.workItemId);

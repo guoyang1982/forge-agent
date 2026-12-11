@@ -51,6 +51,39 @@ export function createExecutionModule(): DaemonModule<ForgeDaemonContext> {
   };
 }
 
+const SOLO_ASSIGNMENT_FLOW = "单独处理";
+
+/** Which accepted document a company run may link to, if any. */
+export function companyRunAnchorOptions(
+  context: ForgeDaemonContext,
+  workItemId: string,
+): { allowSpecAnchor: boolean; allowBriefAnchor: boolean } {
+  const row = context.store.db
+    .prepare(
+      `SELECT w.flow_step_id AS stepId, COALESCE(w.flow_id, p.flow_id) AS flowId
+       FROM company_work_items w
+       LEFT JOIN company_projects p ON p.id = w.project_id
+       WHERE w.id = ?`,
+    )
+    .get(workItemId) as { stepId: string | null; flowId: string | null } | undefined;
+  if (!row?.stepId || !row.flowId) return { allowSpecAnchor: false, allowBriefAnchor: false };
+  const flow = context.store.db
+    .prepare(`SELECT name, steps_json AS stepsJson FROM company_flows WHERE id = ?`)
+    .get(row.flowId) as { name: string; stepsJson: string } | undefined;
+  if (!flow) return { allowSpecAnchor: false, allowBriefAnchor: false };
+  try {
+    const steps = JSON.parse(flow.stepsJson) as Array<{ id: string; role?: string }>;
+    const role = steps.find((step) => step.id === row.stepId)?.role;
+    const solo = flow.name === SOLO_ASSIGNMENT_FLOW && role === "custom";
+    return {
+      allowSpecAnchor: role === "custom" && !solo,
+      allowBriefAnchor: solo,
+    };
+  } catch {
+    return { allowSpecAnchor: false, allowBriefAnchor: false };
+  }
+}
+
 export function createLinkedCompanyRun(
   spec: RunSpec,
   context: ForgeDaemonContext,
@@ -68,12 +101,15 @@ export function createLinkedCompanyRun(
   }
   let plan;
   try {
-    plan = context.company.gates.assertImplementationRunAllowed(workItemId);
+    plan = context.company.gates.assertLinkedRunAllowed(
+      workItemId,
+      companyRunAnchorOptions(context, workItemId),
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (/plan not accepted/.test(message)) {
+    if (/plan not accepted|spec not accepted/.test(message)) {
       throw new RpcFaultError(
-        rpcFault("POLICY_DENIED", "plan not accepted", { correlationId }),
+        rpcFault("POLICY_DENIED", message, { correlationId }),
       );
     }
     throw error;
@@ -85,7 +121,7 @@ export function createLinkedCompanyRun(
   context.company.gates.linkRun({
     workItemId,
     runId: created.id,
-    planArtifactId: plan.id,
+    planArtifactId: plan?.id ?? null,
   });
   context.wakeExecutor();
   return { runId: created.id, state: created.state };

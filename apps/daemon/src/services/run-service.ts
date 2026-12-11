@@ -148,10 +148,23 @@ export async function handleRun(
   const absCwd = resolve(cwd);
   const loaded = loadConfig({ cwd: absCwd });
   const provider = req.runtime?.provider?.trim() || "forge";
-  const config =
+  const configured =
     provider === "forge"
       ? applyRequestedModel(loaded, runtimePolicy?.model || req.runtime?.model)
       : loaded;
+  // Company work items (UI restore, multi-page prototypes, etc.) routinely need
+  // far more tool rounds than interactive chat. Do not cap them by the desktop
+  // limits.maxSteps budget — use a practical "no limit" ceiling instead.
+  const COMPANY_RUN_MAX_STEPS = 100_000;
+  const config = req.companyWorkItemId
+    ? {
+        ...configured,
+        limits: {
+          ...configured.limits,
+          maxSteps: Math.max(configured.limits.maxSteps, COMPANY_RUN_MAX_STEPS),
+        },
+      }
+    : configured;
   const guard = await WorkspaceGuard.ensure(absCwd, {
     allowedRoots: config.permissions?.fileSystem.allowedRoots,
   });
@@ -211,7 +224,12 @@ export async function handleRun(
           : `[微信] ${req.message}`
       ).slice(0, 120)
     : req.automationRun
-      ? `[自动化] ${String(req.message || req.automationRun.name || "").trim()}`.slice(0, 200)
+      ? `[自动化] ${String(
+          req.automationRun.preview
+            || req.message
+            || req.automationRun.name
+            || "",
+        ).trim()}`.slice(0, 200)
       : runPreviewFromAttachments(req);
 
   runEmit({
@@ -678,6 +696,7 @@ export async function handleRun(
       })),
       dispatchAssignments: dispatchAssignmentInputs,
       unknownMentions,
+      companyRun: Boolean(req.companyWorkItemId),
       companyPersona: companyPersonaLoaded
         ? {
             label: personaLabel || "company digital employee",
@@ -1236,6 +1255,7 @@ async function buildRunIntentPlan(options: {
   talents: Array<{ mention: string; displayName: string; role: string }>;
   dispatchAssignments: IntentDispatchAssignment[];
   unknownMentions: string[];
+  companyRun?: boolean;
   companyPersona?: CompanyPersonaIntentInfo;
 }): Promise<RunIntentPlan> {
   const fallback = fallbackIntentPlan(options);
@@ -1256,10 +1276,39 @@ async function buildRunIntentPlan(options: {
       options.runKind,
       options.dispatchAssignments,
     );
-    return parsed ?? fallback;
+    if (!parsed) return fallback;
+    return scrubCompanyHireLanguage(parsed, options);
   } catch {
     return fallback;
   }
+}
+
+/** Company runs are digital employees — never frame them as「租用/雇佣人才」. */
+function scrubCompanyHireLanguage(
+  plan: RunIntentPlan,
+  options: {
+    companyRun?: boolean;
+    companyPersona?: CompanyPersonaIntentInfo;
+  },
+): RunIntentPlan {
+  if (!options.companyRun && !options.companyPersona) return plan;
+  const hireTalk = /雇佣人才|租用人才|已雇佣|Coordinator 直接执行|未检测到.*人才提及/i;
+  const executionReason = hireTalk.test(plan.executionReason)
+    ? fallbackIntentPlan({
+        message: plan.summary,
+        runKind: plan.runKind,
+        talents: [],
+        unknownMentions: [],
+        companyRun: options.companyRun,
+        companyPersona: options.companyPersona,
+      }).executionReason
+    : plan.executionReason;
+  return {
+    ...plan,
+    executionReason,
+    constraints: plan.constraints.filter((item) => !hireTalk.test(item)),
+    uncertainties: plan.uncertainties.filter((item) => !hireTalk.test(item)),
+  };
 }
 
 function fallbackIntentPlan(options: {
@@ -1267,12 +1316,13 @@ function fallbackIntentPlan(options: {
   runKind: IntentPlanRunKind;
   talents: Array<{ mention: string; displayName: string; role: string }>;
   unknownMentions: string[];
+  companyRun?: boolean;
   companyPersona?: CompanyPersonaIntentInfo;
 }): RunIntentPlan {
   const constraints = [];
   if (options.companyPersona && !options.companyPersona.missing) {
     constraints.push(
-      `数字人人设已注入：${options.companyPersona.label}（${options.companyPersona.promptChars} 字）`,
+      `数字员工人设已注入：${options.companyPersona.label}（${options.companyPersona.promptChars} 字）`,
     );
   }
   if (options.talents.length) {
@@ -1282,14 +1332,14 @@ function fallbackIntentPlan(options: {
         .join("、")}`,
     );
   }
-  if (options.unknownMentions.length) {
+  if (options.unknownMentions.length && !options.companyRun) {
     constraints.push(
       `未命中人才：${options.unknownMentions.map((m) => `@${m}`).join(" ")}`,
     );
   }
   const uncertainties = ["模型理解不可用，已使用规则摘要。"];
   if (options.companyPersona?.missing) {
-    uncertainties.push("本轮期望数字人人设但档案缺少 system_prompt。");
+    uncertainties.push("本轮期望数字员工人设但档案缺少 system_prompt。");
   }
   return {
     summary: options.message.trim().replace(/\s+/g, " ").slice(0, 180) || "执行用户请求",
@@ -1302,8 +1352,10 @@ function fallbackIntentPlan(options: {
         : options.runKind === "talent_foreground"
           ? "检测到一个已雇佣人才提及，将由该人才前台接管本轮。"
           : options.companyPersona && !options.companyPersona.missing
-            ? "公司调研分支已注入数字人人设，将按该人设执行。"
-            : "未检测到已雇佣人才提及，将由 Coordinator 直接执行。",
+            ? `公司数字员工「${options.companyPersona.label}」人设已注入，按该数字员工身份执行。`
+            : options.companyRun
+              ? "公司任务由指派的数字员工执行（不走租用人才流程）。"
+              : "未检测到已雇佣人才提及，将由 Coordinator 直接执行。",
     source: "heuristic",
   };
 }
@@ -1328,6 +1380,7 @@ function buildIntentPlanningPrompt(options: {
   talents: Array<{ mention: string; displayName: string; role: string }>;
   dispatchAssignments: IntentDispatchAssignment[];
   unknownMentions: string[];
+  companyRun?: boolean;
   companyPersona?: CompanyPersonaIntentInfo;
 }): string {
   const isDispatch =
@@ -1377,18 +1430,40 @@ function buildIntentPlanningPrompt(options: {
         '  "executionReason": "why this run mode/flow is appropriate"',
         "}",
       ];
-  const companyPersonaLines = options.companyPersona
-    ? options.companyPersona.missing
+  const companyPersonaLines = options.companyRun
+    ? options.companyPersona?.missing
       ? [
+          "This is a COMPANY digital-employee run (assignee is already on the roster).",
           "Company digital-employee persona: EXPECTED BUT MISSING (no system_prompt on employee profile).",
+          "Do NOT talk about hiring/renting talents or Coordinator fallback for missing @mentions.",
           "You MAY list persona missing as an uncertainty.",
         ]
-      : [
-          `Company digital-employee persona: LOADED — ${options.companyPersona.label} (${options.companyPersona.promptChars} chars).`,
-          "It is already injected into the system context for this run.",
-          "Do NOT list missing persona / talent-pack / system prompt as an uncertainty.",
-        ]
-    : ["Company digital-employee persona: none for this run."];
+      : options.companyPersona
+        ? [
+            "This is a COMPANY digital-employee run (assignee is already on the roster).",
+            `Company digital-employee persona: LOADED — ${options.companyPersona.label} (${options.companyPersona.promptChars} chars).`,
+            "It is already injected into the system context for this run.",
+            "Do NOT talk about hiring/renting talents, missing hired-talent mentions, or Coordinator fallback.",
+            "Do NOT list missing persona / talent-pack / system prompt as an uncertainty.",
+            "executionReason should say the assigned digital employee is executing.",
+          ]
+        : [
+            "This is a COMPANY digital-employee run (assignee is already on the roster).",
+            "Do NOT talk about hiring/renting talents or Coordinator fallback for missing @mentions.",
+            "executionReason should say the assigned digital employee is executing.",
+          ]
+    : options.companyPersona
+      ? options.companyPersona.missing
+        ? [
+            "Company digital-employee persona: EXPECTED BUT MISSING (no system_prompt on employee profile).",
+            "You MAY list persona missing as an uncertainty.",
+          ]
+        : [
+            `Company digital-employee persona: LOADED — ${options.companyPersona.label} (${options.companyPersona.promptChars} chars).`,
+            "It is already injected into the system context for this run.",
+            "Do NOT list missing persona / talent-pack / system prompt as an uncertainty.",
+          ]
+      : ["Company digital-employee persona: none for this run."];
   return [
     "Understand the user's request before execution.",
     "Return JSON only. Do not execute or plan tool calls here.",

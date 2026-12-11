@@ -108,13 +108,21 @@ function renderNetworkPermissionBanner() {
   }
   host.classList.remove("hidden");
   composerCard?.classList.add("permission-active");
+  const shortPermissionSummary = (text, max = 160) => {
+    const oneLine = String(text || "").replace(/\s+/g, " ").trim();
+    if (!oneLine) return "";
+    if (oneLine.length <= max) return oneLine;
+    return `${oneLine.slice(0, max)}…`;
+  };
   host.innerHTML = visible
     .map((ev) => {
       if (ev.kind === "mcp") {
         const detail = ev.detail || {};
         return `<div class="network-permission-card is-acp" data-permission-id="${escapeHtml(ev.id)}">
-        <p><strong>应用访问授权</strong> — ${escapeHtml(ev.summary || "")}</p>
-        ${detail.subtitle ? `<div class="network-permission-meta">${escapeHtml(detail.subtitle)}</div>` : ""}
+        <div class="network-permission-body">
+          <p><strong>应用访问授权</strong> — ${escapeHtml(shortPermissionSummary(ev.summary))}</p>
+          ${detail.subtitle ? `<div class="network-permission-meta">${escapeHtml(shortPermissionSummary(detail.subtitle, 120))}</div>` : ""}
+        </div>
         <div class="network-permission-actions">
           <button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
           <button type="button" class="btn primary btn-sm" data-permission-allow="${escapeHtml(ev.id)}">允许</button>
@@ -142,14 +150,16 @@ function renderNetworkPermissionBanner() {
           : `<button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
              <button type="button" class="btn primary btn-sm" data-permission-allow="${escapeHtml(ev.id)}">允许</button>`;
         return `<div class="network-permission-card is-acp" data-permission-id="${escapeHtml(ev.id)}">
-        <p><strong>${escapeHtml(providerLabel)} 工具授权</strong> — ${escapeHtml(ev.summary || "")}</p>
+        <div class="network-permission-body">
+          <p><strong>${escapeHtml(providerLabel)} 工具授权</strong> — ${escapeHtml(shortPermissionSummary(ev.summary))}</p>
+        </div>
         <div class="network-permission-actions">${optionButtons}</div>
       </div>`;
       }
       if (ev.kind === "automation") {
         return `<div class="network-permission-card is-command" data-permission-id="${escapeHtml(ev.id)}">
         <p><strong>安排会话唤醒</strong></p>
-        <div class="network-permission-cmd">${escapeHtml(ev.summary || "")}</div>
+        <div class="network-permission-cmd">${escapeHtml(shortPermissionSummary(ev.summary, 200))}</div>
         <div class="network-permission-actions">
           <button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
           <button type="button" class="btn primary btn-sm" data-permission-allow="${escapeHtml(ev.id)}">允许</button>
@@ -159,7 +169,7 @@ function renderNetworkPermissionBanner() {
       if (ev.kind === "command") {
         return `<div class="network-permission-card is-command" data-permission-id="${escapeHtml(ev.id)}">
         <p><strong>执行命令</strong></p>
-        <div class="network-permission-cmd"><code>${escapeHtml(ev.summary || "")}</code></div>
+        <div class="network-permission-cmd"><code title="${escapeHtml(String(ev.summary || ""))}">${escapeHtml(shortPermissionSummary(ev.summary, 220))}</code></div>
         <div class="network-permission-actions">
           <button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
           <button type="button" class="btn secondary btn-sm" data-permission-allow="${escapeHtml(ev.id)}">允许一次</button>
@@ -169,7 +179,7 @@ function renderNetworkPermissionBanner() {
       }
       const meta = formatNetworkPermissionMeta(ev);
       return `<div class="network-permission-card" data-permission-id="${escapeHtml(ev.id)}">
-        <p><strong>${escapeHtml(networkPermissionActionLabel(ev.action))}</strong> — ${escapeHtml(ev.summary || "")}</p>
+        <p><strong>${escapeHtml(networkPermissionActionLabel(ev.action))}</strong> — ${escapeHtml(shortPermissionSummary(ev.summary))}</p>
         ${meta ? `<div class="network-permission-meta">${escapeHtml(meta)}</div>` : ""}
         <div class="network-permission-actions">
           <button type="button" class="btn secondary btn-sm" data-permission-deny="${escapeHtml(ev.id)}">拒绝</button>
@@ -5665,12 +5675,35 @@ function finalizeRunActivity(options = {}) {
   state.currentStepBody = null;
   state.statusNode = null;
   state.streamTextNode = null;
+  // If the turn folded into 已处理 but never got a done event (e.g. daemon
+  // restart → manual_review), still surface a 结论 from the last streamed reply.
+  const pendingConclusion = String(state.streamTextRaw || state.runFinalText || "").trim();
+  const sid =
+    getActiveEventSessionId?.() ||
+    state.eventRouteSessionId ||
+    state.liveRunSessionId ||
+    "";
+  const looksLikeHandoff =
+    pendingConclusion.length >= 40
+    && (/^#{1,3}\s*(改动|结论|当前阶段|交付)/m.test(pendingConclusion)
+      || /本轮为|已完成|交稿|验证方式/.test(pendingConclusion));
   state.streamTextBuffer = "";
   state.streamTextRaw = "";
   state.runActivityStats = null;
   finalizeOrphanSubagentFolds(mount);
   closeOrphanThinkingBlocks(mount);
   state.thinkingPre = null;
+  if (
+    looksLikeHandoff
+    && !state.runConclusionRendered
+    && !(sid && state.conclusionDomRenderedThisTurn?.has?.(sid))
+  ) {
+    try {
+      renderRunConclusion(pendingConclusion, sid, { completedAtMs: options.completedAtMs });
+    } catch {
+      /* keep activity fold even if conclusion paint fails */
+    }
+  }
 }
 
 function recordRunPatch(ev) {
@@ -7269,24 +7302,32 @@ function renderIntentPlanCard(ev) {
       ? `人设：已使用并成功 · ${persona.label}${persona.promptChars ? `（${persona.promptChars} 字）` : ""}`
       : `人设：未使用 · 失败${persona.reason ? ` — ${persona.reason}` : ""}`
     : "";
+  const runKindLabel = formatIntentRunKind(ev.runKind, ev.executionReason);
   const lines = [
     personaLine,
     `目标：${ev.summary || "执行用户请求"}`,
-    `流程：${formatIntentRunKind(ev.runKind)} · ${ev.source === "model" ? "模型判断" : "规则兜底"}`,
+    `流程：${runKindLabel} · ${ev.source === "model" ? "模型判断" : "规则兜底"}`,
     ev.executionReason ? `原因：${ev.executionReason}` : "",
     ...constraints.map((item) => `约束：${item}`),
     ...uncertainties.map((item) => `不确定：${item}`),
   ].filter(Boolean);
   pushEvent("模型理解", "skill-hit", {
     title: "模型理解",
-    meta: formatIntentRunKind(ev.runKind),
+    meta: runKindLabel,
     content: lines.join("\n"),
   });
 }
 
-function formatIntentRunKind(kind) {
+function formatIntentRunKind(kind, executionReason = "") {
   if (kind === "talent_dispatch") return "多人才派活";
   if (kind === "talent_foreground") return "单人才接管";
+  // Company workbench: digital employee on roster — not「租用人才」/ Coordinator fallback.
+  if (
+    state.lastPersonaActive?.loaded ||
+    /数字员工|公司任务/.test(String(executionReason || ""))
+  ) {
+    return "数字员工执行";
+  }
   return "Coordinator 直接执行";
 }
 
@@ -10363,7 +10404,29 @@ function formatUserPromptForDisplay(text) {
     .replace(/^\[微信渠道\]\s*/, "")
     .replace(/^\[微信[^\]]*\]\s*/, "")
     .trim();
+  // Company runs: prefer the dedicated headline over Intent/Spec dump.
+  const companyTask =
+    stripped.match(/^#\s*执行任务\s*\n+([^\n#]+)/m)?.[1]?.trim()
+    || stripped.match(/^\[自动化\]\s*#\s*执行任务\s*\n+([^\n#]+)/m)?.[1]?.trim()
+    || (
+      /^\[自动化\]\s*#\s*Company work item\b/m.test(stripped)
+        ? companyRunFallbackHeadline(stripped)
+        : ""
+    );
+  if (companyTask) {
+    return companyTask.startsWith("[自动化]")
+      ? companyTask
+      : `[自动化] ${companyTask}`;
+  }
   return stripped || t;
+}
+
+function companyRunFallbackHeadline(text) {
+  const title = text.match(/^Title:\s*(.+)$/m)?.[1]?.trim() || "";
+  const step = text.match(/^##\s*Current flow step:\s*(.+)$/m)?.[1]?.trim() || "";
+  const assignee = text.match(/^Assignee:\s*(.+)$/m)?.[1]?.trim() || "";
+  const parts = [title, step, assignee].filter(Boolean);
+  return parts.join(" · ");
 }
 
 function stripAttachedDocumentBlocks(text) {
@@ -21659,13 +21722,19 @@ function bindCompanyReturn() {
 async function openCompanyLinkedSession(payload) {
   let sessionId = String(payload?.sessionId || "").trim();
   let cwd = String(payload?.cwd || "").trim();
-  if (!sessionId && payload?.runId) {
+  const runId = String(payload?.runId || "").trim();
+  if (!sessionId && runId) {
     for (const [sid, rid] of state.runIdBySession) {
-      if (rid === payload.runId) {
+      if (rid === runId) {
         sessionId = sid;
         break;
       }
     }
+  }
+  // Company "查看执行" may only know the run id; recover session from live maps.
+  if (!sessionId && runId) {
+    const hit = (state.sessionsAll || []).find((s) => state.runIdBySession.get(s.id) === runId);
+    if (hit?.id) sessionId = hit.id;
   }
   if (payload?.workItemId) showCompanyReturn(payload.workItemId, sessionId);
   if (!sessionId) return;

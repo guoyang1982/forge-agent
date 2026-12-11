@@ -4,6 +4,7 @@ import type { RuntimePolicy } from "@forge/agent-profile";
 import {
   finalTextToArtifactRef,
   ForgeAgentStepExecutor,
+  forgeAgentRunInput,
   runRequestToRunSpec,
   type ForgeAgentRunFn,
 } from "./forge-agent-adapter.js";
@@ -173,6 +174,23 @@ describe("forge agent adapter", () => {
     });
   });
 
+  it("reconciles interrupted agent steps when a finished reply can be recovered", async () => {
+    const recovered = {
+      sessionId: "session-1",
+      finalText: "已完成整合交稿。前后端契约已对齐，smoke 与 typecheck 通过。",
+    };
+    const adapter = new ForgeAgentStepExecutor({
+      run: vi.fn<ForgeAgentRunFn>(),
+      recoverResult: () => recovered,
+      persistResult: () => "forge-result:recovered",
+    });
+    const outcome = await adapter.reconcile!(stepInput());
+    expect(outcome).toEqual({
+      state: "succeeded",
+      outputRef: "forge-result:recovered",
+    });
+  });
+
   it("hashes final text deterministically", () => {
     expect(finalTextToArtifactRef("s1", "hello")).toBe(
       finalTextToArtifactRef("s1", "hello"),
@@ -180,6 +198,23 @@ describe("forge agent adapter", () => {
     expect(finalTextToArtifactRef("s1", "hello")).not.toBe(
       finalTextToArtifactRef("s1", "world"),
     );
+  });
+
+  it("keeps company digital-employee persona fields on durable step input", () => {
+    const input = forgeAgentRunInput({
+      cwd: "/tmp/app",
+      message: "审查",
+      companyWorkItemId: "work_1",
+      personaExpected: true,
+      personaPrompt: "你是沈清，代码审查工程师。",
+      personaLabel: "沈清 · 代码审查工程师",
+    });
+    expect(input).toMatchObject({
+      companyWorkItemId: "work_1",
+      personaExpected: true,
+      personaPrompt: "你是沈清，代码审查工程师。",
+      personaLabel: "沈清 · 代码审查工程师",
+    });
   });
 });
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentProfileStore } from "@forge/agent-profile";
-import { CompanyService, FlowService, LifecycleStore, OrganizationService, WorkGates, WorkService } from "@forge/company-domain";
+import { CompanyService, FlowService, LifecycleStore, OrganizationService, WorkGates, WorkService, acceptBrief } from "@forge/company-domain";
 import { ArtifactService } from "@forge/evidence";
 import { ExecutionStore } from "@forge/execution";
 import { DAEMON_COMPANY_METHODS } from "@forge/protocol";
@@ -12,7 +12,17 @@ import { BudgetLedgerService } from "@forge/usage-ledger";
 import { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
 import { afterEach, describe, expect, it } from "vitest";
 import { TypedRouter } from "../host/router.js";
-import { acceptanceCriteria, buildDraftPrompt, reviewVerdict } from "./company-lifecycle.js";
+import {
+  acceptanceCriteria,
+  acceptSyncedDocsFromBuildHandoff,
+  buildDraftPrompt,
+  buildStepHandoffComment,
+  clipChildRetryDirective,
+  handoffForCurrentStep,
+  reviewVerdict,
+  employeeLoopSchedule,
+  workPanelStage,
+} from "./company-lifecycle.js";
 import { createCompanyModule } from "./company-module.js";
 import type { ForgeDaemonContext } from "./context.js";
 
@@ -138,9 +148,15 @@ describe("company lifecycle", () => {
 
     await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "reject", actorId: "ceo", expectedSeq: d.seq })).rejects.toThrow("写原因");
     await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "reject", actorId: "ceo", expectedSeq: d.seq, reason: "验收标准要写成可检查的" });
+    expect(
+      f.store.db.prepare(
+        `SELECT kind, content FROM company_employee_memories WHERE employee_id = ?`,
+      ).all(f.qiaomai.id),
+    ).toEqual([{ kind: "gate", content: "「需求」验收标准要写成可检查的" }]);
     d = await f.settle(id, (x) => x.outputs.length === 2);
     expect(d.outputs.map((o: any) => [o.version, o.status, o.returnReason])).toEqual([[1, "returned", "验收标准要写成可检查的"], [2, "waiting", null]]);
     expect(f.prompts.at(-1)).toContain("验收标准要写成可检查的");
+    expect(f.prompts.at(-1)).toContain("不要再犯：「需求」验收标准要写成可检查的");
 
     await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "pass", actorId: "ceo", expectedSeq: d.seq });
     expect(f.store.db.prepare("SELECT status FROM company_work_artifacts WHERE work_item_id = ? AND kind = 'spec' ORDER BY version DESC").get(id)).toEqual({ status: "accepted" });
@@ -153,6 +169,157 @@ describe("company lifecycle", () => {
     d = await f.detail(id);
     expect(d.stepId).toBe("build");
     expect(f.store.db.prepare("SELECT status FROM company_work_artifacts WHERE work_item_id = ? AND kind = 'plan' ORDER BY version DESC").get(id)).toEqual({ status: "accepted" });
+  });
+
+  it("lets one request in a full-lifecycle project follow the small-change flow", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "首页按钮改个文案", templateId: "small-change", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    const board = (await f.call(DAEMON_COMPANY_METHODS.BOARD_GET, {})) as any;
+    const small = board.flows.find((flow: any) => flow.name === "小改动");
+    const full = board.flows.find((flow: any) => flow.name === "产品全流程");
+    expect(small.steps.map((s: any) => s.name)).toEqual(["需求", "开发", "审查", "完成"]);
+    expect(board.projects[0].flowId).toBe(full.id);
+    expect(board.items.find((item: any) => item.id === id)).toMatchObject({ flowId: small.id, stepId: "spec" });
+    const d = await f.settle(id, (x) => x.outputs.length === 1);
+    expect(d.flow.id).toBe(small.id);
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "再改一个", templateId: "small-change", actorId: "ceo", ownerId: f.linchuan.id,
+    });
+    const listed = (await f.call(DAEMON_COMPANY_METHODS.FLOWS_LIST, {})) as any;
+    expect(listed.flows.filter((flow: any) => flow.name === "小改动")).toHaveLength(1);
+    await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "x", flowId: "flow_elsewhere", actorId: "ceo", ownerId: f.linchuan.id,
+    })).rejects.toThrow("flow not found");
+  });
+
+  it("continues in the same step with a choice instead of rejecting", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "作文助手 UI", startStepId: "spec", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    let d = await f.settle(id, (x) => x.outputs.length === 1);
+    const handoff = ((await f.call(DAEMON_COMPANY_METHODS.COMMENTS_LIST, { workItemId: id })) as { comments: Array<{ body: string; authorKind: string }> })
+      .comments.filter((c) => c.authorKind === "employee");
+    expect(handoff.some((c) => c.body.includes("已交出「需求文档」"))).toBe(true);
+    await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, {
+      workItemId: id, action: "continue", actorId: "ceo", expectedSeq: d.seq,
+    })).rejects.toThrow("写明你的选择");
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, {
+      workItemId: id, action: "continue", actorId: "ceo", expectedSeq: d.seq, reason: "选A",
+    });
+    d = await f.settle(id, (x) => x.outputs.length === 2);
+    expect(d.stepId).toBe("spec");
+    expect(d.outputs[0]).toMatchObject({ version: 1, status: "accepted" });
+    expect(d.outputs[0].returnReason).toContain("选定风格 A");
+    expect(d.outputs[0].returnReason).toContain("design-prototype/styles/theme-a/");
+    expect(d.outputs[1]).toMatchObject({ version: 2, status: "waiting", returnReason: null });
+    expect(f.prompts.at(-1)).toContain("负责人选择并继续");
+    expect(f.prompts.at(-1)).toContain("选定风格 A");
+    expect(f.prompts.at(-1)).not.toContain("上一版被退回的原因");
+  });
+
+  it("answers an un-addressed question on a step waiting for you with the last employee on it", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "优化页面", startStepId: "spec", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    const d = await f.settle(id, (x) => x.outputs.length === 1);
+    const flows = new FlowService(f.store.db, { now: () => new Date().toISOString() });
+    flows.moveTo({ workItemId: id, stepId: "acceptance", actorId: "ceo", expectedSeq: d.seq });
+    f.store.db.prepare("UPDATE company_work_items SET assignee_id = NULL WHERE id = ?").run(id);
+    const lastHanded = flows.history(id).map((event) => event.assigneeId).filter(Boolean).at(-1);
+    expect(lastHanded).toBeTruthy();
+    expect((await f.detail(id)).respondent).toMatchObject({ id: lastHanded });
+    const sent = (await f.call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, { workItemId: id, authorId: "ceo", body: "你觉得这个需求准确吗" })) as any;
+    expect(sent.replies).toHaveLength(1);
+    expect(sent.replies[0]).toMatchObject({ authorId: lastHanded, kind: "reply", replyTo: sent.comment.id });
+  });
+
+  it("edits the card text and removes it from the board without deleting the research brief", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "优化页面", startStepId: "spec", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_UPDATE, {
+      companyId: "company_other", workItemId: id, title: "别人的", problem: "别人的", expectedOutcome: "别人的",
+    })).rejects.toThrow(/not found/);
+    expect((await f.detail(id)).title).toBe("优化页面");
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_UPDATE, {
+      workItemId: id, title: "优化首页", problem: "页面太挤", expectedOutcome: "一眼能看清",
+    });
+    expect(await f.detail(id)).toMatchObject({ title: "优化首页", problem: "页面太挤", expectedOutcome: "一眼能看清", stepId: "spec" });
+    const now = { now: () => new Date().toISOString() };
+    acceptBrief(f.store.db, now, { companyId: f.created.id, workItemId: id, problem: "页面太挤", targetUser: "老人", expectedOutcome: "一眼能看清", constraints: [] });
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REMOVE, { workItemId: id });
+    const board = (await f.call(DAEMON_COMPANY_METHODS.BOARD_GET, {})) as { items: Array<{ id: string }> };
+    expect(board.items.some((item) => item.id === id)).toBe(false);
+    const kept = f.store.db.prepare("SELECT state, flow_step_id AS stepId FROM company_work_items WHERE id = ?").get(id) as { state: string; stepId: string | null };
+    expect(kept).toEqual({ state: "cancelled", stepId: null });
+    expect(f.store.db.prepare("SELECT COUNT(*) AS n FROM company_research_briefs WHERE work_item_id = ?").get(id)).toEqual({ n: 1 });
+  });
+
+  it("继续调研 starts a new brief with your note instead of bouncing back to 立项", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "补上点不到的两个目的地", startStepId: "decision", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    const now = { now: () => new Date().toISOString() };
+    acceptBrief(f.store.db, now, { companyId: f.created.id, workItemId: id, problem: "两个目的地点不到", targetUser: "老人", expectedOutcome: "都能点", constraints: [] });
+    new LifecycleStore(f.store.db, now).addOutput({
+      companyId: f.created.id, workItemId: id, stepId: "research", stepSeq: 1, status: "delivered", title: "调研报告",
+      bodyMd: "## 结论\n旧报告", sourceKind: "research_report", createdBy: "system",
+    });
+    const d = await f.detail(id);
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "reject", actorId: "ceo", expectedSeq: d.seq, reason: "竞品数据太旧，补查 2026 年的" });
+    const briefs = f.store.db
+      .prepare("SELECT version, constraints_json AS constraints FROM company_research_briefs WHERE work_item_id = ? ORDER BY version")
+      .all(id) as Array<{ version: number; constraints: string }>;
+    expect(briefs.map((b) => b.version)).toEqual([1, 2]);
+    expect(JSON.parse(briefs[1]!.constraints)).toEqual(["上一版调研被退回，补查意见：竞品数据太旧，补查 2026 年的"]);
+    await f.call(DAEMON_COMPANY_METHODS.BOARD_GET, {});
+    expect(await f.detail(id)).toMatchObject({ stepId: "research" });
+  });
+
+  it("rewinds a later step back to research with a reason and keeps older outputs", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id, title: "小学作文批改助手", startStepId: "research", actorId: "ceo", ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    const now = { now: () => new Date().toISOString() };
+    acceptBrief(f.store.db, now, { companyId: f.created.id, workItemId: id, problem: "作文批改", targetUser: "小学生", expectedOutcome: "能改作文", constraints: [] });
+    const lifecycle = new LifecycleStore(f.store.db, now);
+    lifecycle.addOutput({
+      companyId: f.created.id, workItemId: id, stepId: "research", stepSeq: 1, status: "accepted", title: "调研报告",
+      bodyMd: "## 结论\n旧报告", sourceKind: "research_report", createdBy: "system",
+    });
+    lifecycle.addOutput({
+      companyId: f.created.id, workItemId: id, stepId: "spec", stepSeq: 2, status: "accepted", title: "需求文档",
+      bodyMd: SPEC, sourceKind: "artifact", createdBy: f.qiaomai.id,
+    });
+    let d = await f.detail(id);
+    new FlowService(f.store.db, now).moveTo({ workItemId: id, stepId: "build", actorId: "ceo", expectedSeq: d.seq, reason: "测试放到开发" });
+    d = await f.detail(id);
+    expect(d.stepId).toBe("build");
+    await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, {
+      workItemId: id, action: "rewind", actorId: "ceo", expectedSeq: d.seq, stepId: "research",
+    })).rejects.toThrow("退回要写原因");
+    await expect(f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, {
+      workItemId: id, action: "rewind", actorId: "ceo", expectedSeq: d.seq, stepId: "review", reason: "不能往后拖",
+    })).rejects.toThrow("更早");
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, {
+      workItemId: id, action: "rewind", actorId: "ceo", expectedSeq: d.seq, stepId: "research", reason: "方向不对，重新调研竞品",
+    });
+    d = await f.detail(id);
+    expect(d.stepId).toBe("research");
+    expect(d.outputs.some((o: { title: string; status: string }) => o.title === "需求文档" && o.status === "accepted")).toBe(true);
+    expect(d.outputs.filter((o: { stepId: string }) => o.stepId === "research").at(-1)).toMatchObject({ status: "returned", returnReason: "方向不对，重新调研竞品" });
+    const briefs = f.store.db
+      .prepare("SELECT version, constraints_json AS constraints FROM company_research_briefs WHERE work_item_id = ? ORDER BY version")
+      .all(id) as Array<{ version: number; constraints: string }>;
+    expect(briefs.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.parse(briefs.at(-1)!.constraints)).toContain("上一版调研被退回，补查意见：方向不对，重新调研竞品");
   });
 
   it("accepts only when every criterion from the accepted spec is checked", async () => {
@@ -247,11 +414,138 @@ describe("company lifecycle", () => {
 });
 
 describe("lifecycle helpers", () => {
+  it("builds a short discussion handoff that tells the owner what to reply", () => {
+    const style = buildStepHandoffComment({
+      stepName: "UI设计稿",
+      outputName: "UI设计稿",
+      version: 2,
+      nextStepName: "方案",
+      nextStepRole: "plan",
+      bodyMd: "## 当前阶段与结论\n\n**当前阶段：等选风格。** 推荐默认 A。\n\n## 风格方案\nA/B/C",
+    });
+    expect(style).toContain("已交出「UI设计稿」第 2 版");
+    expect(style).toContain("等选风格");
+    expect(style).toMatch(/选风格|选A|推荐默认 A/);
+    expect(style).toMatch(/结论：/);
+    expect(style).toMatch(/快捷回复|当前状态|怎么验证/);
+    expect(style).toMatch(/方案/);
+
+    const ready = buildStepHandoffComment({
+      stepName: "需求",
+      outputName: "需求文档",
+      nextStepName: "UI设计稿",
+      bodyMd: "## 当前阶段与结论\n交互原型待确认。\n\n## 范围\nx",
+    });
+    expect(ready).toMatch(/确认|退回|改下吧/);
+    expect(ready).toMatch(/结论：.*交互原型待确认/);
+    expect(ready).toMatch(/UI设计稿/);
+
+    const pendingImages = buildStepHandoffComment({
+      stepName: "UI设计稿",
+      outputName: "UI设计稿",
+      nextStepName: "方案",
+      nextStepRole: "plan",
+      bodyMd: "## 当前阶段与结论\n图片文件尚未落盘，待确认。工作区内仍无 theme-d 图片文件。",
+    });
+    expect(pendingImages).toMatch(/生成图片|确认通过/);
+    expect(pendingImages).toMatch(/方案/);
+    expect(pendingImages).toMatch(/当前状态/);
+
+    const plan = buildStepHandoffComment({
+      stepName: "方案",
+      outputName: "技术方案",
+      version: 1,
+      bodyMd: [
+        "# 小学作文批改助手 技术方案",
+        "",
+        "## 方案概述",
+        "",
+        "### 目标与边界",
+        "",
+        "本期技术目标是支撑教师端「AI 初批 + 人工终审」闭环，不含家长端。",
+        "",
+        "## 任务拆分",
+        "",
+        "- 登录",
+      ].join("\n"),
+    });
+    expect(plan).toMatch(/结论：/);
+    expect(plan).toMatch(/AI 初批|人工终审|家长端/);
+    expect(plan).not.toMatch(/结论：# 小学作文/);
+  });
+
   it("reads the reviewer's verdict from the first lines", () => {
     expect(reviewVerdict("结论：打回\n缺平板截图")).toBe("reject");
     expect(reviewVerdict("结论: 不通过")).toBe("reject");
     expect(reviewVerdict("结论：通过\n空状态文案后续统一")).toBe("pass");
     expect(reviewVerdict("看起来没问题")).toBe("pass");
+  });
+
+  it("accepts synced spec/plan from a build handoff, and still advances when missing", async () => {
+    const f = fixture();
+    const { workItemId: id } = (await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_REGISTER, {
+      projectId: f.project.id,
+      title: "开发后同步文档",
+      startStepId: "spec",
+      actorId: "ceo",
+      ownerId: f.linchuan.id,
+    })) as { workItemId: string };
+    let d = await f.settle(id, (x) => x.outputs.some((o: any) => o.title === "需求文档" && o.status === "waiting"));
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "pass", actorId: "ceo", expectedSeq: d.seq });
+    d = await f.settle(id, (x) => x.stepId === "plan" && x.outputs.some((o: any) => o.title === "技术方案" && o.status === "waiting"));
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "pass", actorId: "ceo", expectedSeq: d.seq });
+    d = await f.detail(id);
+    expect(d.stepId).toBe("build");
+
+    const oldSpec = f.company.work.listArtifacts(id).find((a) => a.kind === "spec" && a.status === "accepted")?.content;
+    expect(oldSpec).toBeTruthy();
+
+    const syncedBody = [
+      "## 改动",
+      "补了数据分析页",
+      "",
+      "## 需求文档（同步稿）",
+      "# 需求文档：同步后",
+      "## 范围",
+      "含数据分析只读入口（负责人讨论追加）",
+      "",
+      "## 技术方案（同步稿）",
+      "# 技术方案：同步后",
+      "## 任务拆分",
+      "- T16 数据分析 API",
+    ].join("\n");
+
+    new LifecycleStore(f.store.db, { now: () => new Date().toISOString() }).addOutput({
+      companyId: f.created.id,
+      workItemId: id,
+      stepId: "build",
+      stepSeq: d.seq,
+      status: "waiting",
+      title: "代码改动与测试结果",
+      bodyMd: syncedBody,
+      sourceKind: "run",
+      sourceRef: "run_sync_docs",
+      createdBy: f.linchuan.id,
+    });
+
+    const direct = acceptSyncedDocsFromBuildHandoff(
+      { store: f.store, company: f.company } as any,
+      { workItemId: id, bodyMd: "## 改动\n无同步", actorId: "ceo", assigneeId: f.linchuan.id },
+    );
+    expect(direct).toEqual({ spec: false, plan: false, missing: ["需求文档（同步稿）", "技术方案（同步稿）"] });
+
+    d = await f.detail(id);
+    await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ACT, { workItemId: id, action: "pass", actorId: "ceo", expectedSeq: d.seq });
+    d = await f.detail(id);
+    expect(d.stepId).toBe("review");
+
+    const specs = f.company.work.listArtifacts(id).filter((a) => a.kind === "spec");
+    const plans = f.company.work.listArtifacts(id).filter((a) => a.kind === "plan");
+    const acceptedSpec = specs.find((a) => a.status === "accepted");
+    const acceptedPlan = plans.find((a) => a.status === "accepted");
+    expect(acceptedSpec?.content).toContain("含数据分析只读入口");
+    expect(acceptedPlan?.content).toContain("T16 数据分析 API");
+    expect(acceptedSpec?.content).not.toBe(oldSpec);
   });
 
   it("parses acceptance criteria from the latest accepted spec only", () => {
@@ -272,6 +566,13 @@ describe("lifecycle helpers", () => {
       priorOutputs: [{ name: "调研报告", status: "delivered", body: "## 结论\n收窄方向" }],
       materials: [{ kind: "file", name: "家长访谈记录.docx" }],
       returnReason: "范围太大",
+      talent: {
+        role: "产品经理",
+        skills: ["写需求", "拆验收"],
+        qualityGates: ["验收可检查"],
+        methodology: ["用户故事优先"],
+        systemPrompt: "只写需求里有的范围。",
+      },
     });
     expect(prompt).toContain("「需求文档」");
     expect(prompt).toContain("- 验收标准");
@@ -279,5 +580,59 @@ describe("lifecycle helpers", () => {
     expect(prompt).toContain("[文件] 家长访谈记录.docx");
     expect(prompt).toContain("范围太大");
     expect(prompt).toContain("编号列表");
+    expect(prompt).toContain("人才包角色：产品经理");
+    expect(prompt).toContain("技能包：写需求、拆验收");
+    expect(prompt).toContain("质量门：验收可检查");
+    expect(prompt).toContain("方法论：用户故事优先");
+    expect(prompt).toContain("只写需求里有的范围。");
+  });
+
+  it("clips child retry directives to blockers instead of the full review dump", () => {
+    const long = [
+      "## 审查结论",
+      "整体未通过。",
+      "",
+      "## 阻塞项",
+      "1. 缺少年级鉴权",
+      "2. require_assignment 未落地",
+      "",
+      "## 冗长附录",
+      `${"x".repeat(2_000)}`,
+    ].join("\n");
+    const clipped = clipChildRetryDirective(long);
+    expect(clipped).toContain("阻塞项");
+    expect(clipped).toContain("年级鉴权");
+    expect(clipped).not.toContain("xxxx");
+    expect(clipped.length).toBeLessThan(700);
+    expect(clipChildRetryDirective("")).toMatch(/按失败\/打回原因/);
+  });
+
+  it("ignores an accepted handoff from an earlier visit to the same step", () => {
+    expect(handoffForCurrentStep({ stepSeq: 22, status: "accepted" }, 24)).toBeNull();
+    expect(handoffForCurrentStep({ stepSeq: 24, status: "waiting" }, 24)).toEqual({
+      stepSeq: 24,
+      status: "waiting",
+    });
+  });
+
+  it("rolls tasks from every flow into work-panel stages", () => {
+    expect(workPanelStage({ status: "draft" })).toBe("plan");
+    expect(workPanelStage({ status: "wait_you", stepRole: "decision" })).toBe("plan");
+    expect(workPanelStage({ status: "running", stepRole: "research" })).toBe("doing");
+    expect(workPanelStage({ status: "queued", stepRole: "build" })).toBe("todo");
+    expect(workPanelStage({ status: "running", stepRole: "build" })).toBe("doing");
+    expect(workPanelStage({ status: "wait_you", stepRole: "spec" })).toBe("review");
+    expect(workPanelStage({ status: "running", stepRole: "review" })).toBe("review");
+    expect(workPanelStage({ status: "done" })).toBe("done");
+    expect(workPanelStage({ status: "returned", stepRole: "build" })).toBe("blocked");
+    expect(workPanelStage({ status: "running", stepRole: "build", draftError: "余额不足" })).toBe("blocked");
+    expect(workPanelStage({ status: "dropped" })).toBe("cancelled");
+  });
+
+  it("maps employee loop cadences onto cron", () => {
+    expect(employeeLoopSchedule("daily")).toEqual({ cron: "0 9 * * *", label: "循环 · 每天 09:00" });
+    expect(employeeLoopSchedule("hourly")?.cron).toBe("0 * * * *");
+    expect(employeeLoopSchedule("weekly")?.label).toContain("每周一");
+    expect(employeeLoopSchedule("whenever")).toBeNull();
   });
 });

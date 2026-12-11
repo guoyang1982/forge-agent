@@ -147,6 +147,68 @@ export class FlowStepMovedError extends Error {
 
 export type FlowTemplate = { id: string; name: string; steps: FlowStep[] };
 
+/** PRD writing rules for the lifecycle 需求 step; stays under MAX_INSTRUCTIONS. */
+export const SPEC_STEP_INSTRUCTIONS =
+  "读者是 UI 设计与开发/技术方案，不是再写一份调研。根据调研报告、立项决定和资料写可落地的需求文档（PRD）。\n" +
+  "背景与目标：半页内说清问题与本期方向；写本期要验证的目标与成功指标，每个指标写清基线来源、目标值、统计口径（需要系统记录哪些数据）。长证据链引用调研报告，勿复述竞品价目与法规原文。\n" +
+  "目标用户：主用户/次用户/明确排除；本期没有界面的角色要写清能做什么，否则删去。\n" +
+  "范围：In Scope / Out of Scope 分条且不重复；依赖（运营后台、账号开通、数据导入等）单列并写清由谁提供；发布门禁单列，已立项的结论不再写成门禁。\n" +
+  "主路径与界面：核心页面或步骤（入口→主操作→结束）、关键状态（加载/失败/空/不可用/锁定）、本期是否有学生/家长端页面；数量级要和目标一致（如一个班几十篇时写清是否批量）。\n" +
+  "功能需求与业务规则：按功能列，每条标 P0/P1；写清枚举值（如问题类型）、内容由谁产生（AI 起草还是用户填写）、状态从哪进入如何流转、重做/重试后已有数据如何处理。状态之间不得矛盾。\n" +
+  "数据对象与权限：核心对象、关键字段、谁可见可改；AI 原始输出为何不能直达学生等规则写清。\n" +
+  "非功能需求：平台与终端（PC Web/移动端/浏览器）、性能与超时阈值、上传格式/大小/页数上限、数据保留期默认值、审计要求。没有依据的给出本期假设值并在待确认事项里列出。\n" +
+  "用户故事：只写本期要实现的；每条能映射到界面或系统行为。\n" +
+  "验收标准：只验收本期功能与可测约束，编号列表、逐条可检查、不重复；门禁类不放这里，也不要写「待确认」。\n" +
+  "待确认事项：列真正未拍板的产品问题（不是文档流程事项），每条写责任方、确认前假设、不确认的影响。\n" +
+  "不要写仓库文件名、技术选型细节；那些留给技术方案。";
+
+/** Plan writing rules; task tags drive build split / review gates. */
+export const PLAN_STEP_INSTRUCTIONS =
+  "根据已确认的需求文档（及已确认的 UI 设计稿，若流程中有）出可执行技术方案；「任务拆分」会直接用于开发步骤的分配。\n" +
+  "方案概述：技术路线、关键模块、与需求/UI 的对应；写清本期是否含 Web/客户端界面与后端服务。\n" +
+  "改动范围：仓库/目录/服务边界；前后端分界写清（API 契约、页面入口、共享类型）。\n" +
+  "工程形态（有界面时必须写清）：交付「完整前后端一体工程」或「独立 frontend + backend 两个新工程」之一；" +
+  "目录示例 apps/web + apps/api，或 frontend/ + backend/。design-prototype/、screens/、styles/theme-* 只是设计阶段产物，禁止写成产品前端交付目录。\n" +
+  "UI 实现来源与保真：有 Figma 时写清从 Figma（Dev Mode 看样式 / Prototype 看交互）还原；无 Figma 时写清对照可点 HTML 的样式 tokens 与交互，在新工程里重写。" +
+  "样式（布局/间距/字体/色板/组件态）与交互路径必须与已确认设计一致；不是给原型 HTML 接 API，也不是另起一套近似 UI。\n" +
+  "任务拆分：按可并行边界拆条；每条标注 backend / frontend / fullstack / infra 之一，并写清交付物与依赖顺序。" +
+  "需求或 UI 含界面时必须至少有一条 frontend 任务（新工程内可运行页面/组件 + 对接 API）；有服务/数据时必须至少有一条 backend 任务。" +
+  "禁止只写「实现全部功能」一条；禁止任务拆分写成「沿用 design-prototype 接数据」。\n" +
+  "测试计划：后端接口/单元；前端主路径与关键态（含与设计稿/原型对照）；联调与冒烟入口。\n" +
+  "风险与回滚：技术风险、兼容、回滚方式；无依据的选型标为假设。\n" +
+  "依据：对应需求条目与（如有）UI 页面清单。";
+
+/** Build rules when department lead may split frontend/backend work. */
+export const BUILD_STEP_INSTRUCTIONS =
+  "按技术方案「任务拆分」完成本人负责部分并自测，准备交给审查。\n" +
+  "若本步骤由部门负责人拆并行：严格只做分配给你的子任务，前后端对照任务标签执行，不要擅自改别人的范围。\n" +
+  "工程红线（优先级高于方案里「沿用原型」之类表述）：有界面时必须新建产品工程（一体仓或 frontend/+backend/），" +
+  "禁止把 design-prototype/**、screens/**、styles/theme-*/** 当作产品前端交付或在其上「接 API 即完工」。" +
+  "这些目录只可作设计参考；实现须落在新目录（如 apps/web、frontend/），禁止把旧页面原样搬进产品工程冒充新前端。\n" +
+  "保真红线：产品 UI 的样式与交互必须与已确认 Figma / 可点原型一致（布局、间距、字体、色板、组件态、主路径点击流）；" +
+  "有 Figma 按 Dev Mode + Prototype 还原；无 Figma 按可点 HTML 的 CSS/交互重写。视觉或交互对不齐算未完工。\n" +
+  "frontend 任务：在新工程内实现可运行 Web/客户端，并对齐上述保真要求；对接约定 API；主路径与加载/空/错误态要齐；给出 npm/pnpm/vite 等本地启动方式。\n" +
+  "backend 任务：在 backend/ 或 apps/api 等服务目录实现 API/数据与权限，给出可调用入口与自测结果；不要用仅脚本演示替代已承诺的界面。\n" +
+  "交付文档（最终 Markdown 必须含这些二级标题，顺序固定）：\n" +
+  "1) 改动 — 本轮做了什么、对应任务拆分哪几条；\n" +
+  "2) 工程与模块结构 — 新建/改动的目录树（如 frontend/、essay_grader/）、关键模块职责；\n" +
+  "3) 可运行入口 — 工作区相对路径（入口文件/包目录）、本地启动命令、默认 URL/端口；\n" +
+  "4) 部署与验证 — 如何安装依赖、如何冒烟主路径、环境变量/前提；\n" +
+  "5) 测试结果 — 自测命令与结果，缺项标明；\n" +
+  "6) 需求文档（同步稿）— 对照讨论与本轮实做，给出审查应对照的**完整**需求文档正文（范围/验收标准/权限等口径变更必须写进全文；无变更也贴当前有效全文并注明「本轮无文档口径变更」）；\n" +
+  "7) 技术方案（同步稿）— 同样给出完整技术方案正文（任务拆分/测试计划等与实做不一致处必须改掉；无变更也贴当前有效全文并注明「本轮无文档口径变更」）。\n" +
+  "负责人确认开发交稿进审查时，同步稿会成为新的已接受需求/方案，供审查对照。\n" +
+  "禁止用文生图 PNG 冒充界面；禁止只改原型 HTML 冒充前端完工；禁止另起一套「差不多」的 UI。";
+
+/** Review must fail closed when promised FE/BE slices are missing. */
+export const REVIEW_STEP_INSTRUCTIONS =
+  "对照**当前已接受**的需求文档与技术方案「任务拆分」及测试结果审查（含开发阶段讨论追加后已同步进文档的口径）；有 UI 设计稿/Figma/可点原型时一并对照保真。\n" +
+  "必须检查：任务拆分是否都被覆盖；标注 frontend 的是否有**新工程**可运行入口（不是 design-prototype 静态壳）；" +
+  "标注 backend 的是否有可验证 API/服务；主路径能否按文档走通；界面样式与交互是否与 Figma/原型一致；" +
+  "交付文档是否含工程路径、模块结构、可运行入口与部署/启动说明；实做是否覆盖需求/方案中的讨论追加范围。\n" +
+  "缺前端、缺后端、只有脚本无页面、仅在 design-prototype 上接数据、UI 与设计明显不符、缺可运行说明、与任务拆分明显不符、或文档口径与实做明显不一致 → 结论不通过，问题清单写清打回原因。\n" +
+  "通过条件：拆分项齐、自测可信、无阻塞缺陷、有界面时保真达标、交付文档可据之本地跑起来、文档与实做对齐；有疑问写在问题清单但不阻断时须标明「非阻断」。";
+
 /** Starting points; handoffs are filled in by the user for their own organisation. */
 export const FLOW_TEMPLATES: FlowTemplate[] = [
   {
@@ -165,28 +227,46 @@ export const FLOW_TEMPLATES: FlowTemplate[] = [
       },
       {
         id: "spec", name: "需求", role: "spec", phase: "设计", confirm: true, handoff: { kind: "none" }, onPass: "plan",
-        output: { name: "需求文档", sections: ["背景", "目标用户", "范围", "用户故事", "验收标准"] },
-        instructions: "根据调研报告、立项决定和资料写需求文档。验收标准要能逐条检查。",
+        output: {
+          name: "需求文档",
+          sections: [
+            "背景与目标",
+            "目标用户",
+            "范围",
+            "主路径与界面",
+            "功能需求与业务规则",
+            "数据对象与权限",
+            "非功能需求",
+            "用户故事",
+            "验收标准",
+            "待确认事项",
+          ],
+        },
+        instructions: SPEC_STEP_INSTRUCTIONS,
       },
       {
         id: "plan", name: "方案", role: "plan", phase: "设计", confirm: true, handoff: { kind: "none" }, onPass: "build", onReject: "spec",
         output: { name: "技术方案", sections: ["方案概述", "改动范围", "任务拆分", "测试计划", "风险与回滚", "依据"] },
-        instructions: "根据已确认的需求文档出技术方案；任务拆分会直接用于开发步骤的分配。",
+        instructions: PLAN_STEP_INSTRUCTIONS,
       },
       {
         id: "build", name: "开发", role: "build", phase: "交付", handoff: { kind: "none" }, onPass: "review", onReject: "plan",
-        output: { name: "代码改动与测试结果", sections: ["改动", "测试结果"] },
-        instructions: "按技术方案里的任务拆分完成修改并自测，准备交给审查。",
+        output: {
+          name: "代码改动与测试结果",
+          sections: ["改动", "工程与模块结构", "可运行入口", "部署与验证", "测试结果", "需求文档（同步稿）", "技术方案（同步稿）"],
+        },
+        instructions: BUILD_STEP_INSTRUCTIONS,
       },
       {
         id: "review", name: "审查", role: "review", phase: "交付", handoff: { kind: "none" }, onPass: "acceptance", onReject: "build",
         output: { name: "审查意见", sections: ["结论", "问题清单"] },
-        instructions: "对照技术方案和测试结果审查，不通过就写清原因打回开发。",
+        instructions: REVIEW_STEP_INSTRUCTIONS,
       },
       {
         id: "acceptance", name: "验收", role: "acceptance", phase: "交付", handoff: { kind: "none" }, onPass: "done", onReject: "build",
         output: { name: "验收记录", sections: ["逐条对照验收标准"] },
-        instructions: "对照需求文档的验收标准逐条检查。",
+        instructions:
+          "对照需求文档的验收标准逐条检查；有界面的条目须能打开可运行入口验证，不能只看文档描述。",
       },
       { id: "done", name: "完成", phase: "完成", handoff: { kind: "none" }, terminal: true },
     ],
@@ -196,8 +276,15 @@ export const FLOW_TEMPLATES: FlowTemplate[] = [
     name: "小改动",
     steps: [
       { id: "spec", name: "需求", role: "spec", phase: "设计", confirm: true, handoff: { kind: "none" }, onPass: "build", output: { name: "需求文档", sections: ["背景", "范围", "验收标准"] } },
-      { id: "build", name: "开发", role: "build", phase: "交付", handoff: { kind: "none" }, onPass: "review", onReject: "spec", output: { name: "代码改动与测试结果" } },
-      { id: "review", name: "审查", role: "review", phase: "交付", handoff: { kind: "none" }, onPass: "done", onReject: "build", output: { name: "审查意见" } },
+      {
+        id: "build", name: "开发", role: "build", phase: "交付", handoff: { kind: "none" }, onPass: "review", onReject: "spec",
+        output: {
+          name: "代码改动与测试结果",
+          sections: ["改动", "工程与模块结构", "可运行入口", "部署与验证", "测试结果", "需求文档（同步稿）", "技术方案（同步稿）"],
+        },
+        instructions: BUILD_STEP_INSTRUCTIONS,
+      },
+      { id: "review", name: "审查", role: "review", phase: "交付", handoff: { kind: "none" }, onPass: "done", onReject: "build", output: { name: "审查意见", sections: ["结论", "问题清单"] }, instructions: REVIEW_STEP_INSTRUCTIONS },
       { id: "done", name: "完成", phase: "完成", handoff: { kind: "none" }, terminal: true },
     ],
   },
@@ -205,20 +292,26 @@ export const FLOW_TEMPLATES: FlowTemplate[] = [
     id: "rd-delivery",
     name: "研发交付",
     steps: [
-      { id: "dev", name: "开发", handoff: { kind: "none" }, instructions: "按已接受的计划完成修改并自测，准备交给审查。", onPass: "review" },
-      { id: "review", name: "审查", handoff: { kind: "none" }, instructions: "审查上一步的改动：正确性、风险、是否符合计划。通过交给验收，需要修改时打回开发。", onPass: "qa", onReject: "dev" },
-      { id: "qa", name: "验收", handoff: { kind: "none" }, instructions: "试用结果，确认是否达到预期结果。", onPass: "done", onReject: "dev" },
-      { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      {
+        id: "dev", name: "开发", role: "build", phase: "交付", handoff: { kind: "none" }, instructions: BUILD_STEP_INSTRUCTIONS, onPass: "review",
+        output: {
+          name: "代码改动与测试结果",
+          sections: ["改动", "工程与模块结构", "可运行入口", "部署与验证", "测试结果", "需求文档（同步稿）", "技术方案（同步稿）"],
+        },
+      },
+      { id: "review", name: "审查", role: "review", phase: "交付", handoff: { kind: "none" }, instructions: REVIEW_STEP_INSTRUCTIONS, onPass: "qa", onReject: "dev", output: { name: "审查意见", sections: ["结论", "问题清单"] } },
+      { id: "qa", name: "验收", role: "acceptance", phase: "交付", handoff: { kind: "none" }, instructions: "试用结果，确认是否达到预期结果；有界面的条目须打开可运行入口验证。", onPass: "done", onReject: "dev", output: { name: "验收记录" } },
+      { id: "done", name: "完成", phase: "完成", handoff: { kind: "none" }, terminal: true },
     ],
   },
   {
     id: "content",
     name: "内容生产",
     steps: [
-      { id: "draft", name: "撰写", handoff: { kind: "none" }, instructions: "按需求完成初稿。", onPass: "edit" },
-      { id: "edit", name: "审校", handoff: { kind: "none" }, instructions: "核对事实、语气和格式，通过后交给发布前确认。", onPass: "approve", onReject: "draft" },
-      { id: "approve", name: "发布前确认", handoff: { kind: "none" }, onPass: "done", onReject: "draft" },
-      { id: "done", name: "完成", handoff: { kind: "none" }, terminal: true },
+      { id: "draft", name: "撰写", role: "custom", phase: "交付", handoff: { kind: "none" }, instructions: "按需求完成初稿。", onPass: "edit", output: { name: "初稿" } },
+      { id: "edit", name: "审校", role: "custom", phase: "交付", handoff: { kind: "none" }, instructions: "核对事实、语气和格式，通过后交给发布前确认。", onPass: "approve", onReject: "draft", output: { name: "审校稿", sections: ["修改说明", "定稿"] } },
+      { id: "approve", name: "发布前确认", role: "acceptance", phase: "交付", handoff: { kind: "none" }, onPass: "done", onReject: "draft", output: { name: "发布决定" } },
+      { id: "done", name: "完成", phase: "完成", handoff: { kind: "none" }, terminal: true },
     ],
   },
 ];
@@ -344,8 +437,8 @@ export class FlowService {
       const stranded = this.db
         .prepare(
           `SELECT w.flow_step_id AS stepId, COUNT(*) AS n
-           FROM company_work_items w JOIN company_projects p ON p.id = w.project_id
-           WHERE p.flow_id = ? AND w.flow_step_id IS NOT NULL
+           FROM company_work_items w LEFT JOIN company_projects p ON p.id = w.project_id
+           WHERE COALESCE(w.flow_id, p.flow_id) = ? AND w.flow_step_id IS NOT NULL
              AND w.state NOT IN ('completed', 'cancelled')
            GROUP BY w.flow_step_id`,
         )
@@ -384,6 +477,27 @@ export class FlowService {
     return row?.flowId ? this.getFlow(row.flowId) : null;
   }
 
+  /** The flow a work item follows: its own choice, else its project's. */
+  itemFlow(workItemId: string): CompanyFlow | null {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(w.flow_id, p.flow_id) AS flowId
+         FROM company_work_items w LEFT JOIN company_projects p ON p.id = w.project_id
+         WHERE w.id = ?`,
+      )
+      .get(workItemId) as { flowId: string | null } | undefined;
+    return row?.flowId ? this.getFlow(row.flowId) : null;
+  }
+
+  /** Pin a work item to a flow before it enters one; a running item keeps its flow. */
+  setItemFlow(input: { companyId: string; workItemId: string; flowId: string }): void {
+    const item = this.item(input.workItemId);
+    if (item.companyId !== input.companyId) throw new FlowError("work item not found");
+    if (item.flowStepId) throw new FlowError("work item already entered a flow");
+    if (this.getFlow(input.flowId).companyId !== input.companyId) throw new FlowError("flow not found");
+    this.db.prepare(`UPDATE company_work_items SET flow_id = ? WHERE id = ?`).run(input.flowId, input.workItemId);
+  }
+
   /** True for subtasks split out of a department step; they never enter the flow themselves. */
   isSplitChild(workItemId: string): boolean {
     return this.item(workItemId).flowSplitSeq !== null;
@@ -391,7 +505,7 @@ export class FlowService {
 
   binding(workItemId: string): FlowBinding | null {
     const item = this.item(workItemId);
-    const flow = item.projectId ? this.projectFlow(item.projectId) : null;
+    const flow = this.itemFlow(item.id);
     if (!flow || !item.flowStepId) return null;
     return { flowId: flow.id, stepId: item.flowStepId, seq: item.flowStepSeq };
   }
@@ -688,7 +802,7 @@ export class FlowService {
   }
 
   private requireFlow(item: ItemRow): CompanyFlow {
-    const flow = item.projectId ? this.projectFlow(item.projectId) : null;
+    const flow = this.itemFlow(item.id);
     if (!flow) throw new FlowError("project has no flow");
     const project = this.db.prepare(`SELECT state FROM company_projects WHERE id = ?`).get(item.projectId) as
       | { state: string }
