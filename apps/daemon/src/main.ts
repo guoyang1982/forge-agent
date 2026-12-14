@@ -70,6 +70,7 @@ import { createProductionExecutionComposition } from "./services/production-exec
 import { createProductionValidatorRegistry } from "./services/production-validators.js";
 import { AutomationGovernanceService } from "./services/automation-governance.js";
 import { FirstPartyRunCoordinator } from "./services/first-party-run.js";
+import { ToolGrantStore } from "./services/tool-grant-store.js";
 import { createExecutorPump } from "./services/executor-pump.js";
 
 const SERVER_VERSION = "0.2.0";
@@ -486,6 +487,8 @@ const wakeExecutor = () => {
   executorPump.wake();
 };
 
+const toolGrants = new ToolGrantStore();
+
 const firstPartyRuns = new FirstPartyRunCoordinator({
   executionStore,
   executor,
@@ -532,6 +535,14 @@ const context: ForgeDaemonContext = {
   reloadRuntime,
   shutdownRuntime,
   localPublish,
+  toolGrants,
+  extensionTools: {
+    publish: {
+      service: publishService,
+      subject: publishSubject,
+      db: forgeStore.db,
+    },
+  },
 };
 
 host = new DaemonHost(createDaemonModules(context), context);

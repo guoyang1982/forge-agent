@@ -39,6 +39,7 @@ export * from "./channel.js";
 export * from "./mobile.js";
 export * from "./browser.js";
 export * from "./company.js";
+export * from "./daemon-tools.js";
 export * from "./v2/index.js";
 
 export type JsonRpcId = number | string;

@@ -16,7 +16,9 @@ import type {
 } from "@forge/execution";
 import type { EventStore } from "@forge/event-store";
 import type { ApprovalService } from "@forge/policy";
+import type { DaemonExtensionContext } from "@forge/daemon-extensions";
 import type { ReloadRuntimeResult } from "@forge/protocol";
+import type { ToolGrantStore } from "../services/tool-grant-store.js";
 import type { SessionStore } from "@forge/session";
 import type { BudgetLedgerService } from "@forge/usage-ledger";
 import type { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
@@ -66,6 +68,8 @@ export interface ForgeDaemonContext extends DaemonContext {
   getRuntime: () => Promise<ForgeRuntime>;
   reloadRuntime: () => Promise<ReloadRuntimeResult>;
   shutdownRuntime: () => Promise<void>;
+  toolGrants: ToolGrantStore;
+  extensionTools: DaemonExtensionContext;
   localPublish?: {
     listAccounts(): Array<{ connectorId: string; accountId: string; name: string }>;
     listStates(): Array<{ connectorId: string; accountId: string; name: string; health: string }>;
