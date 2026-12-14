@@ -45,7 +45,7 @@ import {
   type McpServerRequestHandler,
 } from "@forge/tool-mcp";
 import type { WorkspaceGuard } from "@forge/workspace";
-import { attachPublishTool } from "./services/publish-tool.js";
+import { registerDaemonExtensionTools } from "@forge/daemon-extensions";
 import {
   buildInitialMessages,
   compactSources,
@@ -314,7 +314,9 @@ export async function prepareRunContext(options: {
   );
 
   const registry = createBuiltinRegistry();
-  attachPublishTool(registry, options.runtime);
+  registerDaemonExtensionTools(registry, {
+    publish: options.runtime.publish,
+  });
   attachToolHooks(registry, {
     bindings: hookBindings,
     ctx: hookCtx,

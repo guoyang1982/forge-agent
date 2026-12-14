@@ -190,6 +190,9 @@ importers:
       '@forge/context':
         specifier: workspace:*
         version: link:../../packages/context
+      '@forge/daemon-extensions':
+        specifier: workspace:*
+        version: link:../../packages/daemon-extensions
       '@forge/evals':
         specifier: workspace:*
         version: link:../../packages/evals
