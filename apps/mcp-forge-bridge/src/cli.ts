@@ -4,7 +4,7 @@ import { runStdioBridge } from "./server.js";
 
 async function main(): Promise<void> {
   const socket = process.env.FORGE_SOCKET;
-  const grant = process.env.FORGE_TOOL_GRANT ?? "";
+  const grant = (process.env.FORGE_TOOL_GRANT ?? "").trim();
   if (!socket) {
     console.error("FORGE_SOCKET is required");
     process.exit(1);
@@ -13,7 +13,11 @@ async function main(): Promise<void> {
   await runStdioBridge({
     grantToken: grant,
     request: (method, params) => client.request(method, params),
+    onClose: () => {
+      client.close();
+    },
   });
+  process.exit(0);
 }
 
 main().catch((error) => {

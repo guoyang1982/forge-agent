@@ -1,5 +1,6 @@
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { createForgeMcpBridge } from "./server.js";
+import { createForgeMcpBridge, runStdioBridge } from "./server.js";
 
 describe("createForgeMcpBridge", () => {
   it("tools/list maps daemon.tools.list", async () => {
@@ -113,6 +114,19 @@ describe("createForgeMcpBridge", () => {
     });
   });
 
+  it("whitespace-only grant behaves as missing", async () => {
+    const request = vi.fn();
+    const server = createForgeMcpBridge({ request, grantToken: "  \t  " });
+    const listed = await server.handle({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/list",
+      params: {},
+    });
+    expect(listed?.result).toEqual({ tools: [] });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("notifications/initialized yields no response", async () => {
     const server = createForgeMcpBridge({
       request: vi.fn(),
@@ -124,5 +138,37 @@ describe("createForgeMcpBridge", () => {
       params: {},
     });
     expect(reply).toBeNull();
+  });
+});
+
+describe("runStdioBridge", () => {
+  it("returns parse error for malformed JSON and keeps processing", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let out = "";
+    output.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+    });
+    const closed = vi.fn();
+    const bridgePromise = runStdioBridge({
+      grantToken: "tok",
+      request: vi.fn(async () => ({ tools: [] })),
+      input,
+      output,
+      onClose: closed,
+    });
+    input.write('not-json\n');
+    input.write(
+      '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n',
+    );
+    input.end();
+    await bridgePromise;
+    const lines = out.trim().split("\n");
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      error: { code: -32700, message: "Parse error" },
+      id: null,
+    });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ id: 1, result: { tools: [] } });
+    expect(closed).toHaveBeenCalledOnce();
   });
 });

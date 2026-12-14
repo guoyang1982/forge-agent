@@ -11,20 +11,58 @@ export interface ToolGrantRecord {
 }
 
 const DEFAULT_EXPIRES_IN_MS = 3_600_000;
+export const MAX_TOOL_GRANT_EXPIRES_IN_MS = 86_400_000;
+
+export class ToolGrantValidationError extends Error {
+  constructor(
+    message: string,
+    readonly detailsRef: string,
+  ) {
+    super(message);
+    this.name = "ToolGrantValidationError";
+  }
+}
 
 export class ToolGrantStore {
   private readonly byToken = new Map<string, ToolGrantRecord>();
   private readonly byId = new Map<string, ToolGrantRecord>();
 
   create(input: {
-    allowedTools: string[];
-    expiresInMs?: number;
+    allowedTools: unknown;
+    expiresInMs?: unknown;
     runId?: string;
     sessionId?: string;
     nowMs?: number;
   }): ToolGrantRecord {
     const nowMs = input.nowMs ?? Date.now();
-    const expiresInMs = input.expiresInMs ?? DEFAULT_EXPIRES_IN_MS;
+    this.pruneExpired(nowMs);
+
+    if (
+      !Array.isArray(input.allowedTools) ||
+      !input.allowedTools.every((item) => typeof item === "string")
+    ) {
+      throw new ToolGrantValidationError(
+        "allowedTools must be a string array",
+        "invalid_allowed_tools",
+      );
+    }
+
+    let expiresInMs = DEFAULT_EXPIRES_IN_MS;
+    if (input.expiresInMs !== undefined) {
+      if (
+        typeof input.expiresInMs !== "number" ||
+        !Number.isFinite(input.expiresInMs) ||
+        input.expiresInMs <= 0 ||
+        input.expiresInMs > MAX_TOOL_GRANT_EXPIRES_IN_MS
+      ) {
+        throw new ToolGrantValidationError(
+          `expiresInMs must be a finite number with 0 < expiresInMs <= ${MAX_TOOL_GRANT_EXPIRES_IN_MS}`,
+          "invalid_expires_in_ms",
+        );
+      }
+      expiresInMs = input.expiresInMs;
+    }
+
     const catalogNames = new Set(listDaemonExtensionTools().map((t) => t.name));
     const allowedTools = input.allowedTools.filter((name) => catalogNames.has(name));
     const record: ToolGrantRecord = {
@@ -41,9 +79,21 @@ export class ToolGrantStore {
   }
 
   getByToken(token: string, nowMs = Date.now()): ToolGrantRecord | null {
+    this.pruneExpired(nowMs);
     const grant = this.byToken.get(token);
-    if (!grant || grant.expiresAtMs <= nowMs) return null;
+    if (!grant || grant.expiresAtMs <= nowMs) {
+      if (grant && grant.expiresAtMs <= nowMs) {
+        this.byToken.delete(grant.token);
+        this.byId.delete(grant.grantId);
+      }
+      return null;
+    }
     return grant;
+  }
+
+  /** @internal Exposed for tests. */
+  size(): number {
+    return this.byToken.size;
   }
 
   revoke(opts: { grantId?: string; token?: string }): boolean {
@@ -54,5 +104,14 @@ export class ToolGrantStore {
     this.byToken.delete(grant.token);
     this.byId.delete(grant.grantId);
     return true;
+  }
+
+  private pruneExpired(nowMs: number): void {
+    for (const grant of this.byToken.values()) {
+      if (grant.expiresAtMs <= nowMs) {
+        this.byToken.delete(grant.token);
+        this.byId.delete(grant.grantId);
+      }
+    }
   }
 }

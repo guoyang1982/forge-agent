@@ -7,7 +7,7 @@ Stdio MCP server that proxies **grant-scoped** Forge daemon extension tools (`da
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `FORGE_SOCKET` | **Yes** | Unix socket path for the Forge daemon (see below). |
-| `FORGE_TOOL_GRANT` | For non-empty tools | Opaque grant token from `daemon.tools.createGrant`. If missing or empty, `tools/list` returns `[]` and `tools/call` fails with `FORGE_TOOL_GRANT is required`. |
+| `FORGE_TOOL_GRANT` | For non-empty tools | Opaque grant token from `daemon.tools.createGrant`. If missing, empty, or whitespace-only, `tools/list` returns `[]` and `tools/call` fails with `FORGE_TOOL_GRANT is required`. |
 
 Default socket (when using the normal data dir `~/.forge-agent`):
 
@@ -39,26 +39,29 @@ Use a **fresh** daemon build after pulling P1 changes so `daemon.tools.*` RPCs a
 
 ### 2. Create a tool grant
 
-From the repo root (after `pnpm install`), run with `tsx` or `node --input-type=module`:
+From the monorepo root (after `pnpm install`), use a package that already depends on `@forge/daemon-client`, `@forge/config`, and `@forge/protocol` (the daemon app is the simplest):
 
-```ts
-import { connectDaemon } from "@forge/daemon-client";
-import { loadConfig } from "@forge/config";
-import { DAEMON_TOOLS_METHODS } from "@forge/protocol";
+```bash
+pnpm --filter @forge/daemon exec node --input-type=module -e "
+import { connectDaemon } from '@forge/daemon-client';
+import { loadConfig } from '@forge/config';
+import { DAEMON_TOOLS_METHODS } from '@forge/protocol';
 
 const socket = loadConfig().daemon.socketPath;
 const client = await connectDaemon(socket);
-
 const grant = await client.request(DAEMON_TOOLS_METHODS.CREATE_GRANT, {
   allowedTools: [
-    "connector_list_publish_accounts",
-    "connector_publish",
+    'connector_list_publish_accounts',
+    'connector_publish',
   ],
-  // expiresInMs: 60 * 60 * 1000, // optional
+  // expiresInMs: 60 * 60 * 1000, // optional, max 24h
 });
-
-console.log("FORGE_TOOL_GRANT=", grant.token);
+console.log('FORGE_TOOL_GRANT=', grant.token);
+client.close();
+"
 ```
+
+After rebuilding `@forge/daemon`, **stop and restart** `pnpm start:daemon` so `daemon.tools.*` RPCs are registered before creating a grant.
 
 Save `grant.token` for the next step (short-lived; create a new grant when it expires).
 
@@ -66,12 +69,12 @@ Save `grant.token` for the next step (short-lived; create a new grant when it ex
 
 ```bash
 export FORGE_SOCKET="$(
-  node -e "const { loadConfig } = require('@forge/config'); console.log(loadConfig().daemon.socketPath)"
+  pnpm --filter @forge/config exec node -e "const { loadConfig } = require('@forge/config'); console.log(loadConfig().daemon.socketPath)"
 )"
 export FORGE_TOOL_GRANT="<paste-grant-token>"
 
-node apps/mcp-forge-bridge/dist/cli.js
-# or, after pnpm link / global install: forge-mcp-bridge
+pnpm --filter @forge/mcp-forge-bridge exec node dist/cli.js
+# or from repo root: node apps/mcp-forge-bridge/dist/cli.js
 ```
 
 ### 4. Probe tools
@@ -107,7 +110,7 @@ client.stop();
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-  | FORGE_SOCKET="$FORGE_SOCKET" FORGE_TOOL_GRANT="$FORGE_TOOL_GRANT" node apps/mcp-forge-bridge/dist/cli.js
+  | FORGE_SOCKET="$FORGE_SOCKET" FORGE_TOOL_GRANT="$FORGE_TOOL_GRANT" pnpm --filter @forge/mcp-forge-bridge exec node dist/cli.js
 ```
 
 Expected: `tools/list` includes `connector_list_publish_accounts` and `connector_publish`. `connector_list_publish_accounts` returns JSON listing connected publish accounts when the daemon publish context is available; `connector_publish` requires a connected account and valid payload (same as in-process Forge).

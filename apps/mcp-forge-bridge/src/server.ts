@@ -33,13 +33,14 @@ export interface ForgeMcpBridge {
 }
 
 function hasGrant(grantToken: string): boolean {
-  return grantToken.length > 0;
+  return grantToken.trim().length > 0;
 }
 
 export function createForgeMcpBridge(
   options: ForgeMcpBridgeOptions,
 ): ForgeMcpBridge {
-  const { request, grantToken } = options;
+  const { request, grantToken: rawGrantToken } = options;
+  const grantToken = rawGrantToken.trim();
 
   return {
     async handle(message: McpJsonRpcRequest): Promise<McpJsonRpcResponse | null> {
@@ -161,6 +162,27 @@ function toolErrorResult(
 export interface RunStdioBridgeOptions extends ForgeMcpBridgeOptions {
   input?: Readable;
   output?: Writable;
+  onClose?: () => void | Promise<void>;
+}
+
+function parseErrorResponse(): string {
+  return (
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    }) + "\n"
+  );
+}
+
+function invalidRequestResponse(id: string | number | null): string {
+  return (
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32600, message: "Invalid Request" },
+    }) + "\n"
+  );
 }
 
 export async function runStdioBridge(
@@ -171,12 +193,58 @@ export async function runStdioBridge(
   const output = options.output ?? process.stdout;
 
   const rl = createInterface({ input, crlfDelay: Infinity });
-  for await (const line of rl) {
-    if (!line.trim()) continue;
-    const message = JSON.parse(line) as McpJsonRpcRequest;
-    const response = await bridge.handle(message);
-    if (response) {
-      output.write(JSON.stringify(response) + "\n");
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        output.write(parseErrorResponse());
+        continue;
+      }
+
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        (parsed as McpJsonRpcRequest).jsonrpc !== "2.0" ||
+        typeof (parsed as McpJsonRpcRequest).method !== "string"
+      ) {
+        const id =
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "id" in parsed &&
+          (typeof (parsed as { id: unknown }).id === "string" ||
+            typeof (parsed as { id: unknown }).id === "number")
+            ? (parsed as { id: string | number }).id
+            : null;
+        output.write(invalidRequestResponse(id));
+        continue;
+      }
+
+      const message = parsed as McpJsonRpcRequest;
+      try {
+        const response = await bridge.handle(message);
+        if (response) {
+          output.write(JSON.stringify(response) + "\n");
+        }
+      } catch (error) {
+        if (message.id === undefined) continue;
+        output.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: message.id,
+            error: {
+              code: -32000,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }) + "\n",
+        );
+      }
     }
+  } finally {
+    await options.onClose?.();
   }
 }

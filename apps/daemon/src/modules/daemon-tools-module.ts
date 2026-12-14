@@ -5,6 +5,7 @@ import {
 import { rpcFault } from "@forge/protocol";
 import type { DaemonModule } from "../host/types.js";
 import { RpcFaultError } from "../host/router.js";
+import { ToolGrantValidationError } from "../services/tool-grant-store.js";
 import type { ForgeDaemonContext } from "./context.js";
 
 function invalidGrantRequest(message: string, detailsRef: string): RpcFaultError {
@@ -20,12 +21,20 @@ export function createDaemonToolsModule(): DaemonModule<ForgeDaemonContext> {
     feature: { version: 1, enabled: true },
     register(router, context) {
       router.register("daemon.tools.createGrant", async (params) => {
-        const record = context.toolGrants.create({
-          allowedTools: params.allowedTools,
-          expiresInMs: params.expiresInMs,
-          runId: params.runId,
-          sessionId: params.sessionId,
-        });
+        let record;
+        try {
+          record = context.toolGrants.create({
+            allowedTools: params.allowedTools,
+            expiresInMs: params.expiresInMs,
+            runId: params.runId,
+            sessionId: params.sessionId,
+          });
+        } catch (error) {
+          if (error instanceof ToolGrantValidationError) {
+            throw invalidGrantRequest(error.message, error.detailsRef);
+          }
+          throw error;
+        }
         return {
           grantId: record.grantId,
           token: record.token,

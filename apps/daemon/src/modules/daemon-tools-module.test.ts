@@ -183,6 +183,7 @@ describe("daemon tools module", () => {
     });
     const listedExpired = await rpc(DAEMON_TOOLS_METHODS.LIST, { token: expired.token });
     expect(listedExpired.tools).toEqual([]);
+    expect(toolGrants.size()).toBe(0);
 
     const error = await rpc(DAEMON_TOOLS_METHODS.CALL, {
       token: "bogus",
@@ -192,5 +193,43 @@ describe("daemon tools module", () => {
     expect(error).toMatchObject({
       fault: { code: "INVALID_REQUEST", detailsRef: "invalid_grant" },
     });
+  });
+
+  it("createGrant rejects invalid allowedTools and expiresInMs", async () => {
+    const { rpc, toolGrants } = registerModule();
+
+    const badTools = await rpc(DAEMON_TOOLS_METHODS.CREATE_GRANT, {
+      allowedTools: "connector_list_publish_accounts",
+    }).catch((caught) => caught);
+    expect(badTools).toBeInstanceOf(RpcFaultError);
+    expect(badTools).toMatchObject({
+      fault: { code: "INVALID_REQUEST", detailsRef: "invalid_allowed_tools" },
+    });
+    expect(toolGrants.size()).toBe(0);
+
+    const badExpiry = await rpc(DAEMON_TOOLS_METHODS.CREATE_GRANT, {
+      allowedTools: ["connector_list_publish_accounts"],
+      expiresInMs: 86_400_001,
+    }).catch((caught) => caught);
+    expect(badExpiry).toMatchObject({
+      fault: { code: "INVALID_REQUEST", detailsRef: "invalid_expires_in_ms" },
+    });
+    expect(toolGrants.size()).toBe(0);
+  });
+
+  it("prunes expired grants on create", async () => {
+    const { rpc, toolGrants } = registerModule();
+    const stale = toolGrants.create({
+      allowedTools: ["connector_list_publish_accounts"],
+      expiresInMs: 1_000,
+      nowMs: Date.now() - 5_000,
+    });
+    expect(toolGrants.getByToken(stale.token, Date.now())).toBeNull();
+
+    const grant = await rpc(DAEMON_TOOLS_METHODS.CREATE_GRANT, {
+      allowedTools: ["connector_list_publish_accounts"],
+    });
+    expect(toolGrants.size()).toBe(1);
+    expect(grant.token).not.toBe(stale.token);
   });
 });
