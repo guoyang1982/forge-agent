@@ -1,0 +1,21 @@
+{
+  "name": "@forge/mcp-forge-bridge",
+  "version": "0.2.0",
+  "type": "module",
+  "bin": {
+    "forge-mcp-bridge": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@forge/daemon-client": "workspace:*",
+    "@forge/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.9",
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.3"
+  }
+}
