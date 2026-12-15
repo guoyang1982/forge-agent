@@ -29,6 +29,21 @@ describe("BrowserService", () => {
     await expect(service.snapshot("tab-1")).resolves.toMatchObject({ elements: [{ ref: "e1" }] });
   });
 
+  it("only locks the dedicated desktop backend and refuses a missing lock capability", async () => {
+    const service = new BrowserService();
+    const iab = backend();
+    const chrome = backend("chrome");
+    service.registerBackend(iab);
+    service.registerBackend(chrome, { makeDefault: true });
+    const editor = "https://mp.toutiao.com/profile_v4/graphic/publish";
+    expect(() => service.setPublishLock("tab-1", true, editor)).toThrow("更新 Forge");
+    iab.setPublishLock = vi.fn(async () => {});
+    await service.setPublishLock("tab-1", true, editor);
+    await service.setPublishLock("tab-1", false, editor);
+    expect(iab.setPublishLock).toHaveBeenNthCalledWith(1, "tab-1", true, editor);
+    expect(iab.setPublishLock).toHaveBeenNthCalledWith(2, "tab-1", false, editor);
+  });
+
   it("reports independent disconnected backends", () => {
     const service = new BrowserService();
     service.registerBackend(backend("iab"), { makeDefault: true });

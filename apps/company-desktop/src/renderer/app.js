@@ -39,10 +39,24 @@ const METHODS = {
   setProjectFlow: "company.projects.setFlow",
   comments: "company.comments.list",
   addComment: "company.comments.add",
+  publishListAccounts: "company.publish.listAccounts",
+  publishConfirmDraft: "company.publish.confirmDraft",
+  publishBeginXiaohongshuLogin: "company.publish.beginXiaohongshuLogin",
+  publishConfirmXiaohongshuLogin: "company.publish.confirmXiaohongshuLogin",
+  publishBeginToutiaoLogin: "company.publish.beginToutiaoLogin",
+  publishConfirmToutiaoLogin: "company.publish.confirmToutiaoLogin",
+  publishDisconnectAccount: "company.publish.disconnectAccount",
 };
 
+const PUBLISH_CHANNELS = [
+  { connectorId: "xiaohongshu-browser", label: "小红书创作者" },
+  { connectorId: "toutiao-browser", label: "今日头条头条号" },
+];
+/** Discussion quick replies may send operators「去连接账号」to the staffing publish panel. */
+
 const ACTOR = "ceo";
-const STATUS_LABEL = { wait_you: "等你处理", running: "执行中", queued: "排队中", paused: "已暂停", returned: "被打回", done: "已完成", dropped: "不做" };
+const STATUS_LABEL = { wait_you: "等你处理", running: "执行中", queued: "排队中", paused: "已暂停", returned: "被打回", done: "已完成", dropped: "不做",
+  submitted: "提交成功", reviewing: "平台审核中", published: "已发布", rejected: "审核未通过" };
 const OUTPUT_STATUS = { waiting: "待你确认", accepted: "已确认", returned: "已退回", delivered: "已交付" };
 const ROLE_LABEL = { research: "调研", decision: "立项决定", spec: "写需求", plan: "出方案", build: "开发", review: "审查", acceptance: "验收", custom: "自定义" };
 const ROLE_DESC = {
@@ -61,10 +75,11 @@ const PHASE_COLOR = { 探索: "#7c3aed", 设计: "#0284c7", 交付: "#0f766e", �
 const MATERIAL_LABEL = { file: "文件", link: "链接", note: "备注" };
 const ACCESS_LABEL = { anyone: "谁都可以", department: "只限本部门", managers: "只限上级" };
 const CREW_GENDER = {
-  林川: "m", 苏衡: "m", 江澄: "m", 沈清: "f", 乔麦: "f", 闻启: "m",
+  程晚: "f", 林川: "m", 苏衡: "m", 江澄: "m", 沈清: "f", 乔麦: "f", 闻启: "m",
   顾言: "m", 温砚: "f", 韩舟: "m", 叶宁: "f", 沈律: "m",
 };
 const PORTRAITS = {
+  程晚: "avatars/chengwan.jpg",
   林川: "avatars/linchuan.jpg",
   苏衡: "avatars/suheng.jpg",
   江澄: "avatars/jiangcheng.jpg",
@@ -172,6 +187,8 @@ const state = {
   loading: false,
   sendingComment: false,
   authorizingFigma: false,
+  publishAccounts: { accounts: [], states: [] },
+  publishLoginPending: "",
   pendingComment: null,
   railCollapsed: localStorage.getItem("forgeCompany.railCollapsed") === "1",
   itemDocCollapsed: localStorage.getItem("forgeCompany.itemDocCollapsed") === "1",
@@ -267,6 +284,7 @@ function personTrade(title) {
   if (/运营|增长/.test(text)) return "growth";
   if (/支持|客服/.test(text)) return "support";
   if (/财务|合规/.test(text)) return "finance";
+  if (/总裁|事务|幕僚/.test(text)) return "office";
   if (/前端/.test(text)) return "frontend";
   if (/工程|研发|开发|执行/.test(text)) return "engineering";
   return "general";
@@ -283,6 +301,7 @@ function portraitSvg(gender, trade) {
     growth: "#b25b4a",
     support: "#4f7d78",
     finance: "#5c6670",
+    office: "#3e4c63",
     general: "#6a7c74",
   }[trade] || "#6a7c74";
   const hair = gender === "f" ? "#3b2924" : "#241e1b";
@@ -463,6 +482,7 @@ async function loadDetail(id, { quiet = false } = {}) {
       state.docEdit = null;
     }
     await refreshLocalDevStatus({ quiet: true, repaint: false });
+    void refreshPublishAccounts();
   } catch (error) {
     state.detail = null;
     state.selectedId = "";
@@ -480,6 +500,7 @@ const PAGE_TEXT = {
   overview: ["总览", "等你处理的事、各项目进展和员工表现。"],
   projects: ["项目", "一个项目就是一个产品或一份代码。在这里提需求、看进展；需求怎么做，提的时候再选。"],
   organization: ["组织", "部门、员工和岗位。点开某个人，可以安排一件事，或让他按周期反复做。"],
+  publishAccounts: ["发布账号", "管理小红书、头条等对外发布渠道登录。增长运营发文前须至少连接一个渠道。"],
   newItem: ["新需求", "一句话说清要什么，再按这次的大小选怎么做。登记后负责的员工马上开始处理。"],
   flows: ["流程设置", "每一步写清谁负责、交什么、要不要你确认、能不能跳过。看板的列就是这里的步骤。"],
   item: ["工作台", "看产出物、讨论修改、确认或退回。"],
@@ -522,6 +543,7 @@ function render() {
   if (state.view === "overview") renderOverview();
   if (state.view === "projects") renderProjects();
   if (state.view === "organization") renderOrganization();
+  if (state.view === "publishAccounts") renderPublishSettings();
   if (state.view === "flows") renderFlows();
   if (state.view === "item") renderItemWorkbench();
   else {
@@ -969,11 +991,31 @@ function handoffSummaryFromBody(bodyMd = "") {
 
 function bannerFor(d, step) {
   const latest = (d.outputs || []).filter((o) => o.stepId === d.stepId).at(-1);
+  if (d.publication) {
+    const { platform, status, canSync } = d.publication;
+    const title = `${platform} · ${STATUS_LABEL[status]}`;
+    if (status === "rejected") return { tone: "returned", title, text: "请在创作者后台核对审核原因，修改后再提交。" };
+    const text = !canSync ? "平台已收到投稿，请在创作者后台核对状态，不要重复发布。"
+      : status === "published" ? "审核已通过，正在同步公开链接。无需重新发布。"
+      : "等待平台审核，审核通过后自动同步公开链接并完成任务。无需重复发布。";
+    return { tone: status === "published" ? "done" : "running", title, text };
+  }
   if (d.draftError && (d.status === "running" || d.status === "queued")) {
     return { tone: "error", title: `没能开始「${step.name}」`, text: `${d.draftError}。可以点「重试」，或换一位负责人。` };
   }
+  if (String(d.expectedOutcome || "").startsWith("循环") && d.status === "queued") {
+    return { tone: "", title: `循环中 · ${step.name}`, text: `${d.expectedOutcome}。上一轮结果在左侧，到点自动再跑，不用确认。` };
+  }
   switch (d.status) {
     case "wait_you":
+      if (d.publishReview) {
+        const { platform, connected, version } = d.publishReview;
+        return {
+          tone: "wait_you", title: `待确认发布 · ${platform}`,
+          text: connected ? `第 ${version} 版已交稿。点「确认发布到${platform}」核对账号和正文，取得链接后自动完成。`
+            : `请先连接${platform}账号，再回到这里核对并发布。`,
+        };
+      }
       if (step.role === "decision") return { tone: "wait_you", title: "等你处理 · 立项", text: "读完调研报告，决定做不做、按什么方向做。" };
       if (step.role === "acceptance") return { tone: "wait_you", title: "等你处理 · 验收", text: "对照需求文档的验收标准逐条检查。" };
       {
@@ -1098,7 +1140,7 @@ function outputCard({ d, stepMeta, versions, latest, key, waiting, editable }) {
     <button type="button" class="doc-card-main" data-read="${esc(key)}" aria-label="${esc(`放大阅读：${latest.title}`)}">
       <div class="doc-card-top">
         <span class="muted small">${esc(stepMeta?.name || latest.stepId || "")}</span>
-        <span class="badge ${esc(latest.status)}">${esc(OUTPUT_STATUS[latest.status] || latest.status)}</span>
+        <span class="badge ${esc(latest.status)}">${esc(latest.status === "waiting" && d.publication ? STATUS_LABEL[d.status] : OUTPUT_STATUS[latest.status] || latest.status)}</span>
       </div>
       <div class="doc-card-title">
         <span class="name">${esc(latest.title)}</span>
@@ -1538,6 +1580,12 @@ function waitingOutputBody(d) {
   return (d.outputs || []).filter((o) => o.stepId === d.stepId && o.status === "waiting").at(-1)?.bodyMd || "";
 }
 
+function publishAuthPendingFromBody(body) {
+  return /没有(?:小红书|头条|今日头条)?账号|账号权限|去连接账号|needs_auth|创作者登录已失效|请先.*登录/i.test(
+    String(body || ""),
+  );
+}
+
 function figmaAuthPendingFromBody(body) {
   const text = String(body || "").slice(0, 4_000);
   if (/https?:\/\/([\w.-]+\.)?figma\.com\//i.test(text) && !/缺\s*Figma\s*授权|未授权|未见\s*Figma|needsAuth/i.test(text)) {
@@ -1600,9 +1648,44 @@ function clarifyOptionsFromComments(d) {
 
 /** Clickable owner replies for wait_you confirm steps — avoid typing 选E / 确认 by hand. */
 function quickReplyOptions(d, step) {
+  if (d.publication) return [];
   if (d.status !== "wait_you" || HUMAN_ROLES.has(step.role)) return [];
+  if (d.publishReview) {
+    const { connected, platform } = d.publishReview;
+    return [
+      connected
+        ? { label: `确认发布到${platform}`, body: "确认发布", title: "先核对账号和正文，再对外发布", primary: true }
+        : { label: `去连接${platform}账号`, body: "__connect_publish__", connectPublish: true, primary: true },
+      { label: "改下吧", body: "改下吧" },
+      { label: "退回…", body: "退回：", danger: true, fillOnly: true },
+    ];
+  }
   const clarify = clarifyOptionsFromComments(d);
   if (clarify.length) return clarify;
+  const publishBodies = [
+    waitingOutputBody(d),
+    ...(state.comments || [])
+      .slice(-12)
+      .filter((c) => c.authorKind === "employee")
+      .map((c) => c.body),
+  ].join("\n");
+  if ((d.status === "wait_you" || d.status === "running") && publishAuthPendingFromBody(publishBodies)) {
+    if (!anyPublishChannelConnected()) {
+      return [{
+        label: "去连接账号",
+        connectPublish: true,
+        body: "__connect_publish__",
+        title: "打开发布账号页登录小红书或头条",
+        primary: true,
+      }];
+    }
+    return [{
+      label: "重新准备待审稿",
+      body: "退回：请重新查询目标平台的账号，交付账号 ID 和可发布的正文 JSON 供我审核，不要发布。",
+      title: "重新核对目标平台和文稿，不会直接发布",
+      primary: true,
+    }];
+  }
   const waiting = (d.outputs || []).some((o) => o.stepId === d.stepId && o.status === "waiting");
   const pendingSubs = pendingBuildSubtasks(d);
   // Build split: children already submitted even if parent has no「waiting」output yet.
@@ -1736,7 +1819,7 @@ function discussComposer(d, step) {
     ? `<div class="quick-replies" role="group" aria-label="快捷回复">
         <div class="quick-replies-head">
           <span class="quick-replies-label">点选回复</span>
-          <span class="quick-replies-hint muted small">点一下即发送；「退回…」会先填入输入框</span>
+          <span class="quick-replies-hint muted small">${d.publishReview ? "发布前会显示账号和完整正文" : "点一下即发送；「退回…」会先填入输入框"}</span>
         </div>
         <div class="quick-replies-row">${quick.map((opt) => {
           const cls = [
@@ -1745,13 +1828,18 @@ function discussComposer(d, step) {
             opt.danger ? "danger" : "",
           ].filter(Boolean).join(" ");
           const authAttr = opt.authorizeFigma ? " data-authorize-figma" : "";
-          return `<button type="button" class="${cls}" data-quick-reply="${esc(opt.body)}"${opt.fillOnly ? " data-quick-fill" : ""}${authAttr} title="${esc(opt.title || opt.label)}" ${state.sendingComment || state.authorizingFigma ? "disabled" : ""}>${esc(opt.authorizeFigma && state.authorizingFigma ? "正在打开授权…" : opt.label)}</button>`;
+          const publishAttr = opt.connectPublish ? " data-connect-publish" : "";
+          return `<button type="button" class="${cls}" data-quick-reply="${esc(opt.body)}"${opt.fillOnly ? " data-quick-fill" : ""}${authAttr}${publishAttr} title="${esc(opt.title || opt.label)}" ${state.sendingComment || state.authorizingFigma ? "disabled" : ""}>${esc(opt.authorizeFigma && state.authorizingFigma ? "正在打开授权…" : opt.label)}</button>`;
         }).join("")}</div>
       </div>`
     : "";
   const bodyForHint = waitingOutputBody(d);
   const shellOrAuth = uiStep && (shellSourcePendingFromBody(bodyForHint) || figmaAuthPendingFromBody(bodyForHint));
-  const inputLabel = respondent
+  const inputLabel = d.publication
+    ? "投稿已提交，可在这里留言。"
+    : d.publishReview
+    ? "输入「确认发布」核对稿件，或直接写修改意见。"
+    : respondent
     ? (canAskRevise
       ? (shellOrAuth
         ? `或手动输入：壳层：任务列表 / 去授权后回「已授权，继续」`
@@ -1858,13 +1946,18 @@ function syncMentionFromInput(input) {
 }
 
 function actionBar(d, step) {
+  if (d.publication && d.status !== "rejected") {
+    return `<div class="foot-row"><span class="hint foot-hint">${esc(bannerFor(d, step).text)}</span></div>`;
+  }
   let actions = "";
   let hint = "";
   const respondent = d.respondent?.name || "";
   const next = d.next ? d.flow.steps.find((s) => s.id === d.next.stepId) : null;
   const rejectTarget = step.onReject ? d.flow.steps.find((s) => s.id === step.onReject) : null;
   if (d.status === "wait_you") {
-    if (step.role === "decision") {
+    if (d.publishReview) {
+      hint = "「确认发布」会先打开预览，只有在预览中点击发布才会对外发送。";
+    } else if (step.role === "decision") {
       actions = `<button type="button" class="btn sm primary" data-act="pass">立项，进入「${esc(next?.name || "下一步")}」</button><button type="button" class="btn sm danger" data-act="reject">继续调研</button><button type="button" class="btn sm" data-act="drop">不做了</button>`;
       hint = `立项后进入「${next?.name || "下一步"}」，${stepActor(next)} 「继续调研」退回调研并带上你的意见；「不做了」结束这项工作，报告保留。`;
     } else if (step.role === "acceptance") {
@@ -1916,6 +2009,9 @@ function actionBar(d, step) {
         : (uiStep
           ? "执行中可发消息。卡住点「停止并重跑」或发「重新跑一下」。换 Figma 账号/席位点「去授权 Figma」。"
           : "执行中可发消息。卡住点「停止并重跑」或发「重新跑一下」。");
+  } else if (d.status === "rejected") {
+    actions = `<button type="button" class="btn" data-act="reject">退回修改</button>`;
+    hint = "请根据审核原因修改稿件。";
   } else if (d.status === "returned") {
     const uiStep = /设计|原型|UI|稿/i.test(String(step?.name || ""));
     actions = `<button type="button" class="btn sm primary" data-act="resume">按打回原因重新开跑</button>
@@ -2175,6 +2271,122 @@ async function ensureOnboardOptions() {
   }
 }
 
+function publishStateFor(connectorId) {
+  return (state.publishAccounts?.states || []).find((row) => row.connectorId === connectorId) || null;
+}
+
+function anyPublishChannelConnected() {
+  return PUBLISH_CHANNELS.some((channel) => publishStateFor(channel.connectorId)?.health === "connected");
+}
+
+function publishHealthLabel(health) {
+  if (health === "connected") return "已连接";
+  if (health === "needs_auth") return "需登录";
+  return "未连接";
+}
+
+async function refreshPublishAccounts() {
+  try {
+    const data = await invoke(METHODS.publishListAccounts);
+    state.publishAccounts = {
+      accounts: Array.isArray(data?.accounts) ? data.accounts : [],
+      states: Array.isArray(data?.states) ? data.states : [],
+    };
+  } catch (error) {
+    state.publishAccounts = { accounts: [], states: [] };
+    if (state.view === "organization" || state.view === "publishAccounts") {
+      toast(`读取发布账号失败：${errorMessage(error)}`, true);
+    }
+  }
+  renderPublishAccounts();
+  renderOrgPublishSummary();
+}
+
+function publishChannelShortLabel(label) {
+  return String(label || "").replace(/创作者|头条号/g, "").trim() || label;
+}
+
+function renderOrgPublishSummary() {
+  const el = $("#orgPublishSummary");
+  if (!el) return;
+  const parts = PUBLISH_CHANNELS.map((channel) => {
+    const row = publishStateFor(channel.connectorId);
+    const name = publishChannelShortLabel(channel.label);
+    const ok = row?.health === "connected";
+    return `${name}：${ok ? "已连接" : "未连接"}`;
+  });
+  el.textContent = parts.join(" · ");
+  const navHint = $("#navPublishHint");
+  if (navHint) {
+    const connected = PUBLISH_CHANNELS.filter((ch) => publishStateFor(ch.connectorId)?.health === "connected").length;
+    navHint.textContent = connected ? `${connected} 已连` : "未连接";
+  }
+}
+
+function renderPublishSettings() {
+  void refreshPublishAccounts();
+}
+
+function renderPublishAccounts() {
+  const host = $("#publishAccounts");
+  if (!host) return;
+  host.innerHTML = PUBLISH_CHANNELS.map((channel) => {
+    const row = publishStateFor(channel.connectorId);
+    const health = row?.health || "";
+    const connected = health === "connected";
+    const pending = state.publishLoginPending === channel.connectorId;
+    const accountId = row?.accountId || row?.connectorAccountId || "";
+    let action = "";
+    if (connected && accountId) {
+      action = `<button type="button" class="btn ghost sm" data-publish-disconnect="${esc(channel.connectorId)}" data-account-id="${esc(accountId)}">断开</button>`;
+    } else if (pending) {
+      action = `<button type="button" class="btn primary sm" data-publish-confirm="${esc(channel.connectorId)}">我已登录</button>`;
+    } else {
+      action = `<button type="button" class="btn sm" data-publish-login="${esc(channel.connectorId)}">登录</button>`;
+    }
+    const meta = [publishHealthLabel(connected ? "connected" : health || ""), row?.name].filter(Boolean).join(" · ");
+    return `<div class="publish-row"><div><b>${esc(channel.label)}</b><small class="muted">${esc(meta || "未连接")}</small></div>${action}</div>`;
+  }).join("");
+}
+
+async function beginPublishLogin(connectorId) {
+  const begin = connectorId === "xiaohongshu-browser"
+    ? METHODS.publishBeginXiaohongshuLogin
+    : METHODS.publishBeginToutiaoLogin;
+  toast(connectorId === "xiaohongshu-browser"
+    ? "正在打开小红书创作者页面。登录完成后点「我已登录」。"
+    : "正在打开头条号页面。登录完成后点「我已登录」。");
+  await invoke(begin);
+  state.publishLoginPending = connectorId;
+  renderPublishAccounts();
+}
+
+async function confirmPublishLogin(connectorId) {
+  const confirm = connectorId === "xiaohongshu-browser"
+    ? METHODS.publishConfirmXiaohongshuLogin
+    : METHODS.publishConfirmToutiaoLogin;
+  await invoke(confirm);
+  state.publishLoginPending = "";
+  toast("发布账号已连接。");
+  await refreshPublishAccounts();
+}
+
+async function disconnectPublishAccount(accountId) {
+  if (!accountId) return toast("没有可断开的账号", true);
+  await invoke(METHODS.publishDisconnectAccount, { connectorAccountId: accountId });
+  state.publishLoginPending = "";
+  toast("已断开，需重新登录才能发布。");
+  await refreshPublishAccounts();
+}
+
+async function openPublishAccountsPanel() {
+  state.editEmployee = "";
+  state.workAssign = "";
+  state.workAssignEmployee = "";
+  showPage("publishAccounts");
+  await refreshPublishAccounts();
+}
+
 function setOrgTab(tab) {
   state.orgTab = tab === "staffing" ? tab : "people";
   if (state.orgTab !== "people") state.editEmployee = "";
@@ -2193,6 +2405,7 @@ function renderOrganization() {
     renderOrgForms();
     renderEmployeeEditor();
   });
+  void refreshPublishAccounts();
   setOrgTab(state.orgTab);
   const departments = state.org?.departments || [];
   const items = state.board?.items || [];
@@ -3170,6 +3383,24 @@ document.addEventListener("click", async (event) => {
     renderOrganization();
     return;
   }
+  if (target.hasAttribute("data-publish-login")) {
+    try {
+      await run("打开发布登录", () => beginPublishLogin(target.getAttribute("data-publish-login") || ""));
+    } catch {}
+    return;
+  }
+  if (target.hasAttribute("data-publish-confirm")) {
+    try {
+      await run("确认发布登录", () => confirmPublishLogin(target.getAttribute("data-publish-confirm") || ""));
+    } catch {}
+    return;
+  }
+  if (target.hasAttribute("data-publish-disconnect")) {
+    try {
+      await run("断开发布账号", () => disconnectPublishAccount(target.getAttribute("data-account-id") || ""));
+    } catch {}
+    return;
+  }
   if (target.dataset.editEmployee) {
     state.workAssign = "";
     state.workAssignEmployee = "";
@@ -3355,6 +3586,9 @@ document.addEventListener("click", async (event) => {
     const body = target.getAttribute("data-quick-reply") || "";
     if (target.hasAttribute("data-authorize-figma") || body === "__authorize_figma__") {
       return authorizeFigmaForCurrentWork();
+    }
+    if (target.hasAttribute("data-connect-publish") || body === "__connect_publish__") {
+      return openPublishAccountsPanel();
     }
     if (target.hasAttribute("data-quick-fill")) {
       state.draft = body;
@@ -3748,10 +3982,61 @@ async function authorizeFigmaForCurrentWork() {
   }
 }
 
+async function confirmReviewedPost(detail) {
+  if (detail.publication) return toast("该稿已经提交，请勿重复发布。", true);
+  const review = detail.publishReview;
+  if (!review) {
+    toast("没有可直接发布的待审稿。请核对目标账号 ID 和唯一的正文 JSON；如有待审正文，须与 JSON 一致。未发布。", true);
+    return;
+  }
+  if (!review.connected) return openPublishAccountsPanel();
+  const dialog = $("#publishReview");
+  if (dialog.open) return;
+  $("#publishReviewTarget").textContent = `${review.platform} · ${review.accountName}（${review.accountId}） · 第 ${review.version} 版`;
+  $("#publishReviewText").textContent = [review.title, review.text].filter(Boolean).join("\n\n");
+  $("#publishReviewSubmit").textContent = `发布到${review.platform}`;
+  const verified = $("#publishVerified");
+  verified.checked = false;
+  verified.required = Boolean(review.verifyPreviousId);
+  $("#publishVerifyPrevious").hidden = !verified.required;
+  const management = { "小红书": "「笔记管理」", "今日头条": "「作品管理」" }[review.platform] || "创作者后台";
+  $("#publishVerifyLabel").textContent = `我已在${review.platform}${management}核实，这篇内容未发布且不在审核中。`;
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("#publishReviewText").scrollTop = 0;
+  await new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+  if (dialog.returnValue !== "publish" || state.sendingComment) return;
+  if (review.verifyPreviousId && !verified.checked) return;
+  if (state.detail?.id !== detail.id || state.detail.publishReview?.fingerprint !== review.fingerprint
+    || state.detail.publishReview?.verifyPreviousId !== review.verifyPreviousId) {
+    return toast("待审稿或账号已变更，请重新核对。未发布。", true);
+  }
+  state.sendingComment = true;
+  state.tab = "log";
+  state.pendingComment = { body: `正在发布到${review.platform}，等待连接器回执…`, at: new Date().toISOString(), note: true };
+  if (/^确认发布[。！!]*$/.test(state.draft.trim())) state.draft = "";
+  refreshItemView();
+  try {
+    const result = await invoke(METHODS.publishConfirmDraft, {
+      workItemId: detail.id, fingerprint: review.fingerprint,
+      ...(review.verifyPreviousId ? { verifiedUnpublishedId: review.verifyPreviousId } : {}),
+    });
+    toast(result.message, !result.submitted && (!result.published || !result.passed));
+  } catch (error) {
+    toast(`未收到发布回执：${errorMessage(error)}。请核对平台记录后再操作。`, true);
+  } finally {
+    state.pendingComment = null;
+    state.sendingComment = false;
+    await loadAll();
+    refreshItemView();
+  }
+}
+
 async function sendComment(presetBody) {
   const field = $("#draftInput");
   const body = String(presetBody ?? field?.value ?? state.draft).trim();
   if (!body || !state.detail || state.sendingComment) return;
+  if (/^确认发布[。！!]*$/.test(body)) return confirmReviewedPost(state.detail);
   const workItemId = state.detail.id;
   const note = body.startsWith("/note");
   const canAffirmRevise = state.detail.status === "wait_you"
@@ -3999,6 +4284,25 @@ $("#bindForm").addEventListener("submit", async (event) => {
   } catch {}
 });
 
+$("#refreshPublishKit")?.addEventListener("click", async () => {
+  const employee = employees().find((person) => person.id === state.editEmployee);
+  if (!employee) return toast("先选择一名员工", true);
+  const form = $("#bindForm");
+  const talentTemplateId = employee.profile?.talentTemplateId
+    || form?.elements?.talentTemplateId?.value
+    || "marketing-growth-hacker";
+  try {
+    await run("补齐发布能力", () => invoke(METHODS.bind, {
+      employeeId: employee.id,
+      talentTemplateId,
+      modelProfileId: employee.profile?.modelProfileId || runtimeBindingFromForm(form) || undefined,
+      workspaces: workspaceGrantsForSave(employee, $("#bindWorkspaces")),
+    }));
+    toast("已按人才包刷新技能与工具（含发布）");
+    await loadAll();
+  } catch {}
+});
+
 $("#offboardEmployee")?.addEventListener("click", async () => {
   const employee = employees().find((person) => person.id === state.editEmployee);
   if (!employee) return;
@@ -4147,7 +4451,8 @@ setInterval(() => {
   if (document.hidden || state.loading || !state.companyId || state.editingItem || state.docEdit || state.readerEdit || dragCard) return;
   if (document.activeElement?.closest?.("form, #stepEditor, .item-foot, .item-talk-composer, .doc-edit, .reader")) return;
   if (state.reader) return;
-  const busy = (state.board?.items || []).some((i) => i.status === "running" || i.status === "queued")
+  const busy = (state.board?.items || []).some((i) => ["running", "queued", "submitted", "reviewing", "published"].includes(i.status))
+    || state.detail?.publication?.canSync
     || state.detail?.status === "running"
     || state.detail?.status === "queued";
   // Running work refreshes periodically; keep it light so clicks aren't stacked

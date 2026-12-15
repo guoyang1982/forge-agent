@@ -361,6 +361,41 @@ async function sendAutomationNotification(
   }
 }
 
+/** Timer tick for a company loop: start the next round on the work item, don't run a second agent. */
+export async function executeCompanyLoopTick(
+  automationId: string,
+  deps: { store: AutomationStore },
+  runOpts: { occurrenceRef?: string } | undefined,
+  start: () => Promise<{ runId: string }>,
+): Promise<AutomationRunRecord> {
+  const triggerRef = runOpts?.occurrenceRef ? `automation-schedule:${runOpts.occurrenceRef}` : undefined;
+  const existing = triggerRef ? deps.store.getRunByTriggerRef(automationId, triggerRef) : null;
+  if (existing?.status === "success") return existing;
+  const run = existing ?? deps.store.insertRun({
+    automationId,
+    sessionId: "",
+    status: "running",
+    trigger: "schedule",
+    triggerRef,
+  });
+  try {
+    const started = await start();
+    return deps.store.updateRun(run.id, {
+      status: "success",
+      finishedAt: new Date().toISOString(),
+      preview: "已按周期再跑一轮",
+      workflowInstanceId: started.runId,
+      durableRunId: started.runId,
+    })!;
+  } catch (error) {
+    return deps.store.updateRun(run.id, {
+      status: "failed",
+      finishedAt: new Date().toISOString(),
+      error: error instanceof Error ? error.message : String(error),
+    })!;
+  }
+}
+
 export async function executeAutomation(
   automationId: string,
   trigger: AutomationRunTrigger,

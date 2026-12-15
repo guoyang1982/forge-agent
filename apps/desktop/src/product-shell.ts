@@ -155,8 +155,13 @@ export function installProductShell(deps: ProductShellDeps): void {
       ports: data.ports,
     });
   });
-  ipcMain.handle("company:invoke", (_event, method, params) => {
+  ipcMain.handle("company:invoke", (event, method, params) => {
     const allowed = assertCompanyInvokeMethod(method);
+    if (allowed === DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT
+      && (!companyWindow || event.sender !== companyWindow.webContents
+        || event.senderFrame !== companyWindow.webContents.mainFrame)) {
+      throw new Error("请在公司窗口内核对并确认发布");
+    }
     return deps.requestDaemonMethod(allowed, params);
   });
   ipcMain.handle("company:authorize-figma", async (_event, payload?: unknown) => {

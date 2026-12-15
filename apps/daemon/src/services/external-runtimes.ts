@@ -60,6 +60,7 @@ export function ensureExternalRuntimesRegistered(): void {
         priorHistory: ctx.priorHistory,
         signal: ctx.signal,
         emit: ctx.emit,
+        daemonToolBridge: ctx.daemonToolBridge,
       }),
   });
 }

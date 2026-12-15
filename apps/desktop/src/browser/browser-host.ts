@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { BrowserWindow } from "electron";
+import { clickCreatorSubmit, isSubmitLabel, publishLocked, setPublishLock } from "./creator-submit.js";
+import { lookupNote } from "./note-receipt.js";
 import {
   browserHostSocketPath,
   browserHostTokenPath,
@@ -17,6 +19,7 @@ import type {
   BrowserSnapshot,
   BrowserTab,
   BrowserTypeInput,
+  NoteLookup,
 } from "@forge/protocol";
 
 const REQUEST_LIMIT_BYTES = 256 * 1024;
@@ -167,8 +170,13 @@ class ForgeBrowserController {
     return { tabId, backendId: "iab", ...result };
   }
 
+  setPublishLock(tabId: string, locked: boolean, editorUrl: string): void {
+    setPublishLock(this.requireWindow(tabId), locked, editorUrl);
+  }
+
   async click(input: BrowserElementActionInput): Promise<void> {
     const win = this.requireWindow(input.tabId);
+    publishLocked(win);
     const ref = JSON.stringify(input.ref);
     const clicked = await win.webContents.executeJavaScript(String.raw`(() => {
       const element = document.querySelector("[data-forge-browser-ref=" + CSS.escape(${ref}) + "]");
@@ -185,6 +193,10 @@ class ForgeBrowserController {
       throw new Error("Browser click text is not allowed");
     }
     const win = this.requireWindow(tabId);
+    const locked = publishLocked(win);
+    if (isSubmitLabel(text)) {
+      return clickCreatorSubmit(win, text);
+    }
     const wanted = JSON.stringify(text);
     const target = await win.webContents.executeJavaScript(String.raw`(() => {
       const wanted = ${wanted};
@@ -243,6 +255,7 @@ class ForgeBrowserController {
       return;
     }
     if (target.disabled) throw new Error(`Browser element is disabled: ${text}`);
+    if (locked) return; // The editor step already received the DOM click above.
     win.show();
     win.focus();
     win.webContents.focus();
@@ -253,6 +266,7 @@ class ForgeBrowserController {
 
   async type(input: BrowserTypeInput): Promise<void> {
     const win = this.requireWindow(input.tabId);
+    publishLocked(win);
     const ref = JSON.stringify(input.ref);
     const clear = input.clear !== false;
     const focused = await win.webContents.executeJavaScript(String.raw`(() => {
@@ -374,11 +388,17 @@ async function respond(socket: Socket, token: string, controller: ForgeBrowserCo
     let result: unknown;
     switch (request.method) {
       case "listTabs": result = controller.listTabs(); break;
+      case "lookupNote": result = await lookupNote(params as unknown as NoteLookup); break;
       case "open": result = await controller.open(params as BrowserOpenInput); break;
       case "navigate": result = await controller.navigate(params as unknown as BrowserNavigateInput); break;
       case "snapshot": result = await controller.snapshot(String(params.tabId)); break;
       case "click": result = await controller.click(params as unknown as BrowserElementActionInput); break;
       case "clickText": result = await controller.clickText(String(params.tabId), String(params.text ?? "")); break;
+      case "setPublishLock": {
+        if (typeof params.locked !== "boolean") throw new Error("Invalid publish lock state");
+        controller.setPublishLock(String(params.tabId), params.locked, String(params.editorUrl));
+        break;
+      }
       case "type": result = await controller.type(params as unknown as BrowserTypeInput); break;
       case "screenshot": result = await controller.screenshot(String(params.tabId)); break;
       case "close": result = controller.close(String(params.tabId)); break;

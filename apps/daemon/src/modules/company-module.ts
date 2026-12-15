@@ -87,6 +87,7 @@ import { ensureCursorDraftPrewarm, generateCursorAskDraft } from "../services/cu
 import { listRuntimes } from "../services/runtime-service.js";
 import {
   LifecycleRequestError,
+  confirmPublishDraft,
   extractRunFailureReason,
   lifecycleAct,
   lifecycleAddMaterial,
@@ -103,6 +104,7 @@ import {
   lifecycleRemoveMaterial,
   lifecycleUpdate,
   syncResearchSteps,
+  syncSubmittedNotes,
   type LifecycleAction,
   type LifecycleDeps,
 } from "./company-lifecycle.js";
@@ -192,9 +194,26 @@ export function createCompanyModule(options: {
 } = {}): DaemonModule<ForgeDaemonContext> {
   listSharedProjects = options.listSharedProjects ?? defaultSharedProjects;
   listModelProfiles = options.listModelProfiles ?? defaultModelProfiles;
+  let noteSync: NodeJS.Timeout | undefined;
   return {
     id: "company",
     feature: { version: 1, enabled: true },
+    start(context) {
+      if (!context.localPublish?.lookupNote) return;
+      const check = async () => {
+        try {
+          await syncSubmittedNotes(lifecycleDeps(context, options.generateDraft));
+        } catch {
+          // The desktop may be offline; retain the submission for the next check.
+        }
+        if (noteSync) noteSync = setTimeout(check, 60_000).unref();
+      };
+      noteSync = setTimeout(check, 5_000).unref();
+    },
+    stop() {
+      clearTimeout(noteSync);
+      noteSync = undefined;
+    },
     register(router, context) {
       const register = (
         method: string,
@@ -502,6 +521,13 @@ export function createCompanyModule(options: {
         await notifySplitChildRunOutcome(context, runId, outcome);
         await wakeSplitSiblingsAfterRun(context, runId);
       };
+      startCompanyLoop = async (workItemId) => {
+        const started = await requestRun(context, workItemId, {
+          ownerDirective: "这是到点的下一轮。按原任务再做一次，交出这一轮结果。不要停下来问确认。",
+        });
+        if (!("runId" in started) || !started.runId) throw new Error("loop round did not start");
+        return { runId: started.runId };
+      };
       register(DAEMON_COMPANY_METHODS.BOARD_GET, async (params) => {
         const companyId = companyIdParam(params);
         await syncResearchSteps(lifecycle(), companyId);
@@ -589,6 +615,40 @@ export function createCompanyModule(options: {
       register(DAEMON_COMPANY_METHODS.MATERIALS_REMOVE, (params) => {
         lifecycleRemoveMaterial(context, { companyId: companyIdParam(params), materialId: stringParam(params, "materialId") });
         return { removed: true };
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT, (params) =>
+        confirmPublishDraft(lifecycle(), companyIdParam(params), companyWorkItemId(context, params),
+          stringParam(params, "fingerprint"), optionalStringParam(params, "verifiedUnpublishedId")));
+      register(DAEMON_COMPANY_METHODS.PUBLISH_LIST_ACCOUNTS, () => {
+        if (!context.localPublish) throw new Error("local publish is unavailable");
+        return {
+          accounts: context.localPublish.listAccounts(),
+          states: context.localPublish.listStates(),
+        };
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_BEGIN_XIAOHONGSHU_LOGIN, async () => {
+        if (!context.localPublish) throw new Error("local publish is unavailable");
+        return context.localPublish.beginXiaohongshuLogin();
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_XIAOHONGSHU_LOGIN, async () => {
+        if (!context.localPublish) throw new Error("local publish is unavailable");
+        return { account: await context.localPublish.confirmXiaohongshuLogin() };
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_BEGIN_TOUTIAO_LOGIN, async () => {
+        if (!context.localPublish) throw new Error("local publish is unavailable");
+        return context.localPublish.beginToutiaoLogin();
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_TOUTIAO_LOGIN, async () => {
+        if (!context.localPublish) throw new Error("local publish is unavailable");
+        return { account: await context.localPublish.confirmToutiaoLogin() };
+      });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_DISCONNECT_ACCOUNT, (params) => {
+        if (!context.localPublish?.disconnectAccount) {
+          throw new Error("local publish is unavailable");
+        }
+        const id = stringParam(params, "connectorAccountId");
+        context.localPublish.disconnectAccount(id);
+        return { ok: true as const };
       });
       register(DAEMON_COMPANY_METHODS.FIGMA_AUTH_STATUS, (params) =>
         figmaAuthStatus(context, companyWorkItemId(context, params)));
@@ -707,6 +767,17 @@ function resolveWorkItemWorkspaceRootForAuth(
 }
 
 let lifecycleTerminalHandler: ((runId: string, outcome: "succeeded" | "failed") => Promise<void>) | null = null;
+let startCompanyLoop: ((workItemId: string) => Promise<{ runId: string }>) | null = null;
+
+export function companyLoopWorkItemId(description: string | null | undefined): string | null {
+  const match = String(description || "").match(/公司循环任务\s+(work_[0-9a-f-]+)/i);
+  return match?.[1] ?? null;
+}
+
+export function startScheduledCompanyLoop(workItemId: string): Promise<{ runId: string }> {
+  if (!startCompanyLoop) return Promise.reject(new Error("company loop runner is not ready"));
+  return startCompanyLoop(workItemId);
+}
 
 /** Called by the run broadcaster: lets a finished run hand in its step's output. */
 export function notifyCompanyLifecycleRunTerminal(runId: string, outcome: "succeeded" | "failed"): Promise<void> {
@@ -944,6 +1015,7 @@ function optionalDrafterId(params: Params): string | undefined {
 
 /** Display names + models for seeded crew; talent packs come from OPERATING_SEATS by title. */
 const OPERATING_CREW = [
+  { title: "总裁助理", displayName: "程晚", modelProfileId: "deepseek" },
   { title: "研发负责人", displayName: "林川", modelProfileId: "deepseek" },
   { title: "执行工程师", displayName: "苏衡", modelProfileId: "deepseek-pro" },
   { title: "前端工程师", displayName: "江澄", modelProfileId: "deepseek-pro" },
@@ -1490,7 +1562,7 @@ async function seedOperatingCrewOnce(
           companyId,
           displayName,
           positionId: position.id,
-          managerEmployeeId: crew.title === "研发负责人" ? undefined : ownerId,
+          managerEmployeeId: crew.title === "研发负责人" || crew.title === "总裁助理" ? undefined : ownerId,
           autonomyLevel: 2,
         });
         bindEmployeeKit(context, {
@@ -1757,6 +1829,9 @@ async function requestRun(
     displayName: employee?.displayName,
     capability,
   });
+  const requestedDaemonTools = (capability.tools ?? []).filter(
+    (name): name is string => typeof name === "string" && name.trim().length > 0,
+  );
   const spec = runRequestToRunSpec(
     {
       cwd: workspace.rootPath,
@@ -1771,6 +1846,7 @@ async function requestRun(
       ...(capability.modelProfileId
         ? { runtime: employeeRunRuntime(capability.modelProfileId) }
         : {}),
+      ...(requestedDaemonTools.length ? { requestedDaemonTools } : {}),
     },
     { runId: () => randomUUID(), correlationId: () => randomUUID() },
   );
@@ -3639,6 +3715,10 @@ async function addWorkComment(
   const authorIsEmployee = tree.employees.some((entry) => entry.id === authorId);
   const comments = commentService(context);
   const rawBody = stringParam(params, "body");
+  // Plain comments (including old clients) cannot authorize an external post.
+  if (!authorIsEmployee && /^确认发布[。！!]*$/.test(rawBody.trim())) {
+    throw new LifecycleRequestError("没有可直接发布的已核对稿件。请刷新，核对待审账号和正文后点击「确认发布」。仅留言不会发布。");
+  }
   const waitingDoc = !authorIsEmployee ? currentWaitingOutput(context, item.id) : null;
   const waitingBody = waitingDoc?.output?.bodyMd || "";
   const styleWaiting = Boolean(waitingDoc && waitingForStyleChoice(waitingBody));

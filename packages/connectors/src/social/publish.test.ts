@@ -91,6 +91,16 @@ function countActions(store: ForgeStore): number {
 }
 
 describe("SocialPublishService", () => {
+  it("keeps an accepted submission distinct from publication and never dispatches it again", async () => {
+    const fx = fixture();
+    fx.adapter.executeImpl = async () => ({ ok: true, summary: "submitted" });
+    const result = await fx.service.publish(fx.request(), subject);
+    expect(result.status).toBe("submitted");
+    expect(result.url).toBeUndefined();
+    expect(await fx.service.publish(fx.request(), subject)).toEqual(result);
+    expect(fx.adapter.executeCalls).toBe(1);
+  });
+
   it("publishes an opaque payload without inspecting it", async () => {
     const fx = fixture();
     const published = await fx.service.publish(fx.request(), subject);

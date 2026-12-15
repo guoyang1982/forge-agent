@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import type { ReloadRuntimeResult } from "@forge/protocol";
+import type { NoteLookup, ReloadRuntimeResult } from "@forge/protocol";
 import { DAEMON_METHODS, FORGE_DAEMON_BUILD, V2_EXECUTION_EVENT_TYPES } from "@forge/protocol";
 import { loadConfig } from "@forge/config";
 import { SessionStore } from "@forge/session";
@@ -51,13 +51,15 @@ import {
 } from "./runtime.js";
 import { DaemonHost } from "./host/daemon-host.js";
 import { createDaemonModules } from "./modules/index.js";
-import { notifyCompanyLifecycleRunTerminal, previewCompanyApprovalForRun } from "./modules/company-module.js";
+import { companyLoopWorkItemId, notifyCompanyLifecycleRunTerminal, previewCompanyApprovalForRun, startScheduledCompanyLoop } from "./modules/company-module.js";
 import type { ForgeDaemonContext } from "./modules/context.js";
 import {
   executeAutomation,
+  executeCompanyLoopTick,
   reconcileAutomationRuns,
 } from "./services/automation-service.js";
 import { AutomationSchedulerHost } from "./services/automation-scheduler-host.js";
+import { DesktopBrowserBackend } from "./services/browser-host-client.js";
 import { CancelService } from "./services/cancel-service.js";
 import { cancelSessionWakeups, createSessionWakeup } from "./services/session-wakeup.js";
 import { InboxStore } from "./services/inbox-service.js";
@@ -69,6 +71,7 @@ import { createProductionExecutionComposition } from "./services/production-exec
 import { createProductionValidatorRegistry } from "./services/production-validators.js";
 import { AutomationGovernanceService } from "./services/automation-governance.js";
 import { FirstPartyRunCoordinator } from "./services/first-party-run.js";
+import { ToolGrantStore } from "./services/tool-grant-store.js";
 import { createExecutorPump } from "./services/executor-pump.js";
 
 const SERVER_VERSION = "0.2.0";
@@ -189,64 +192,42 @@ localPublishAdapter.executeImpl = async (input) => ({
   url: `local://publish/${encodeURIComponent(input.proposalId)}`,
   summary: "published locally",
 });
-const xiaohongshuBrowser = {
+const publishBrowser = {
   async listTabs() {
     const runtime = await getRuntime();
-    const tabs = await runtime.browser.listTabs();
+    const tabs = await runtime.browser.listTabs("iab");
     return tabs.map((tab) => ({ tabId: tab.id, url: tab.url, title: tab.title }));
   },
   async open(url: string) {
     const runtime = await getRuntime();
-    const tab = await runtime.browser.open({ url });
-    const snap = await runtime.browser.snapshot(tab.id);
-    return {
-      tabId: snap.tabId,
-      url: snap.url,
-      title: snap.title,
-      text: snap.text,
-      elements: snap.elements,
-    };
-  },
-  async navigate(tabId: string, url: string) {
-    const runtime = await getRuntime();
-    const tab = await runtime.browser.navigate({ tabId, url });
-    const snap = await runtime.browser.snapshot(tab.id);
-    return {
-      tabId: snap.tabId,
-      url: snap.url,
-      title: snap.title,
-      text: snap.text,
-      elements: snap.elements,
-    };
+    const tab = await runtime.browser.open({ url, backendId: "iab" });
+    return runtime.browser.snapshot(tab.id, "iab");
   },
   async snapshot(tabId: string) {
     const runtime = await getRuntime();
-    const snap = await runtime.browser.snapshot(tabId);
-    return {
-      tabId: snap.tabId,
-      url: snap.url,
-      title: snap.title,
-      text: snap.text,
-      elements: snap.elements,
-    };
+    return runtime.browser.snapshot(tabId, "iab");
   },
   async type(tabId: string, ref: string, text: string) {
     const runtime = await getRuntime();
-    await runtime.browser.type({ tabId, ref, text, clear: true });
+    await runtime.browser.type({ tabId, ref, text, clear: true, backendId: "iab" });
   },
   async click(tabId: string, ref: string) {
     const runtime = await getRuntime();
-    await runtime.browser.click({ tabId, ref });
+    await runtime.browser.click({ tabId, ref, backendId: "iab" });
   },
   async clickText(tabId: string, text: string) {
     const runtime = await getRuntime();
-    await runtime.browser.clickText(tabId, text);
+    await runtime.browser.clickText(tabId, text, "iab");
+  },
+  async setPublishLock(tabId: string, locked: boolean, editorUrl: string) {
+    const runtime = await getRuntime();
+    await runtime.browser.setPublishLock(tabId, locked, editorUrl);
   },
 };
-const xiaohongshuAdapter = new XiaohongshuBrowserAdapter(xiaohongshuBrowser, (accountId) =>
+const xiaohongshuAdapter = new XiaohongshuBrowserAdapter(publishBrowser, (accountId) =>
   markAccountNeedsAuth(forgeStore.db, accountId),
 );
-const toutiaoAdapter = new ToutiaoBrowserAdapter(xiaohongshuBrowser, (accountId) =>
+const toutiaoAdapter = new ToutiaoBrowserAdapter(publishBrowser, (accountId) =>
   markAccountNeedsAuth(forgeStore.db, accountId),
 );
 const publishService = new SocialPublishService(
@@ -267,12 +248,13 @@ const publishService = new SocialPublishService(
   approvals,
 );
 const localPublish = {
+  lookupNote: (query: NoteLookup) => new DesktopBrowserBackend(bootConfig.daemon.dataDir).lookupNote(query),
   listAccounts: () => listPublishAccounts(forgeStore.db, publishSubject),
   listStates: () => listPublishAccountStates(forgeStore.db, publishSubject),
   connect: () => connectLocalPublishAccount(forgeStore.db, publishCredentials, publishSubject),
   beginXiaohongshuLogin: async () => {
     try {
-      return await beginXiaohongshuLogin(xiaohongshuBrowser);
+      return await beginXiaohongshuLogin(publishBrowser);
     } catch (error) {
       throw new Error(browserUnavailable(error));
     }
@@ -280,7 +262,7 @@ const localPublish = {
   confirmXiaohongshuLogin: async () => {
     try {
       return await confirmXiaohongshuLogin(
-        xiaohongshuBrowser,
+        publishBrowser,
         forgeStore.db,
         publishCredentials,
         publishSubject,
@@ -292,7 +274,7 @@ const localPublish = {
   },
   beginToutiaoLogin: async () => {
     try {
-      return await beginToutiaoLogin(xiaohongshuBrowser);
+      return await beginToutiaoLogin(publishBrowser);
     } catch (error) {
       throw new Error(browserUnavailable(error));
     }
@@ -300,7 +282,7 @@ const localPublish = {
   confirmToutiaoLogin: async () => {
     try {
       return await confirmToutiaoLogin(
-        xiaohongshuBrowser,
+        publishBrowser,
         forgeStore.db,
         publishCredentials,
         publishSubject,
@@ -309,6 +291,9 @@ const localPublish = {
       if (error instanceof Error && /还没有登录|无法确认已经登录/.test(error.message)) throw error;
       throw new Error(browserUnavailable(error));
     }
+  },
+  disconnectAccount: (connectorAccountId: string) => {
+    markAccountNeedsAuth(forgeStore.db, connectorAccountId);
   },
 };
 function browserUnavailable(error: unknown): string {
@@ -337,6 +322,7 @@ const automationGovernance = new AutomationGovernanceService(
   validations,
 );
 automationGovernance.ensureLocalPolicy();
+const toolGrants = new ToolGrantStore();
 const productionExecution = createProductionExecutionComposition({
   db: forgeStore.db,
   clock: executionClock,
@@ -400,6 +386,8 @@ const productionExecution = createProductionExecutionComposition({
             getRuntime,
             cancelService,
             inbox,
+            toolGrants,
+            daemonSocketPath: bootConfig.daemon.socketPath,
             scheduleWakeup: (wakeup) =>
               createSessionWakeup(wakeup, {
                 store: automationStore,
@@ -440,8 +428,14 @@ schedulerHost = new AutomationSchedulerHost({
     cancelService.hasActiveRunForSession(automation.resumeSessionId)
       ? 120_000
       : null,
-  executeAutomation: (id, trigger, opts) =>
-    executeAutomation(id, trigger, {
+  executeAutomation: (id, trigger, opts) => {
+    const workItemId = trigger === "schedule"
+      ? companyLoopWorkItemId(automationStore.get(id)?.description)
+      : null;
+    if (workItemId) {
+      return executeCompanyLoopTick(id, { store: automationStore }, opts, () => startScheduledCompanyLoop(workItemId));
+    }
+    return executeAutomation(id, trigger, {
       store: automationStore,
       sessions,
       scheduler: schedulerHost,
@@ -455,7 +449,8 @@ schedulerHost = new AutomationSchedulerHost({
         clock: executionClock,
         governance: automationGovernance,
       },
-    }, opts),
+    }, opts);
+  },
 });
 const executorPump = createExecutorPump({
   tick: (limit) => executor.tick(limit),
@@ -521,6 +516,14 @@ const context: ForgeDaemonContext = {
   reloadRuntime,
   shutdownRuntime,
   localPublish,
+  toolGrants,
+  extensionTools: {
+    publish: {
+      service: publishService,
+      subject: publishSubject,
+      db: forgeStore.db,
+    },
+  },
 };
 
 host = new DaemonHost(createDaemonModules(context), context);

@@ -175,6 +175,13 @@ export const DAEMON_COMPANY_METHODS = {
   MATERIALS_REMOVE: "company.materials.remove",
   FIGMA_AUTH_STATUS: "company.figma.authStatus",
   FIGMA_BEGIN_AUTH: "company.figma.beginAuth",
+  PUBLISH_LIST_ACCOUNTS: "company.publish.listAccounts",
+  PUBLISH_CONFIRM_DRAFT: "company.publish.confirmDraft",
+  PUBLISH_BEGIN_XIAOHONGSHU_LOGIN: "company.publish.beginXiaohongshuLogin",
+  PUBLISH_CONFIRM_XIAOHONGSHU_LOGIN: "company.publish.confirmXiaohongshuLogin",
+  PUBLISH_BEGIN_TOUTIAO_LOGIN: "company.publish.beginToutiaoLogin",
+  PUBLISH_CONFIRM_TOUTIAO_LOGIN: "company.publish.confirmToutiaoLogin",
+  PUBLISH_DISCONNECT_ACCOUNT: "company.publish.disconnectAccount",
 } as const;
 
 /** Template availability is separate from production orchestration support. */

@@ -189,6 +189,7 @@ describe("company module", () => {
       positions: Array<{ id: string; title: string }>;
     };
     expect(tree.positions.map((position) => position.title)).toEqual(expect.arrayContaining([
+      "总裁助理",
       "研发负责人",
       "执行工程师",
       "质量负责人",
@@ -201,6 +202,7 @@ describe("company module", () => {
       "财务合规",
     ]));
     expect(tree.employees.map((employee) => employee.displayName)).toEqual(expect.arrayContaining([
+      "程晚",
       "林川",
       "苏衡",
       "沈清",
@@ -267,7 +269,7 @@ describe("company module", () => {
       { companyId: created.id, workspaceId: "ws-docs" },
       rpcContext(),
     ) as { updated: number; workspaceId: string };
-    expect(granted).toMatchObject({ updated: 9, workspaceId: "ws-docs" });
+    expect(granted).toMatchObject({ updated: 12, workspaceId: "ws-docs" });
     const again = await router.handleUntyped(
       DAEMON_COMPANY_METHODS.EMPLOYEES_GRANT_DEFAULT_WORKSPACE,
       { companyId: created.id, workspaceId: "ws-docs" },
@@ -298,7 +300,7 @@ describe("company module", () => {
         `SELECT COUNT(*) AS n FROM company_employee_workspaces
          WHERE company_id = ? AND workspace_id = ?`,
       ).get(created.id, "1789031917157-e22fb"),
-    ).toEqual({ n: 9 });
+    ).toEqual({ n: 12 });
   });
 
   it("decides and reads the latest versioned delivery gate", async () => {

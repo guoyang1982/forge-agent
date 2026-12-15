@@ -304,7 +304,9 @@ export class WorkGates {
       return;
     }
     const nextState =
-      input.outcome === "succeeded" ? "waiting_approval" : "blocked";
+      input.outcome === "succeeded"
+        ? (this.isEmployeeLoop(link.workItemId) ? "in_progress" : "waiting_approval")
+        : "blocked";
     this.db
       .prepare(
         `UPDATE company_work_items
@@ -319,6 +321,14 @@ export class WorkGates {
     if (input.outcome === "failed") {
       this.openFixForRun(link.workItemId, input.runId);
     }
+  }
+
+  /** A recurring employee task stays open after each round instead of entering review. */
+  private isEmployeeLoop(workItemId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT expected_outcome AS expectedOutcome FROM company_work_items WHERE id = ?`)
+      .get(workItemId) as { expectedOutcome?: string } | undefined;
+    return String(row?.expectedOutcome || "").startsWith("循环");
   }
 
   /** Flow step seq recorded for a run (null for runs started outside a flow). */

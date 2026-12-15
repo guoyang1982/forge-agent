@@ -1,4 +1,5 @@
 import type { AgentEvent, RunRequest, RunResult, RuntimeCapabilities } from "@forge/protocol";
+import type { DaemonToolBridgeSession } from "./external-runtime-mcp.js";
 
 export interface ExternalRuntimeContext {
   cwd: string;
@@ -7,6 +8,8 @@ export interface ExternalRuntimeContext {
   priorHistory?: string;
   signal?: AbortSignal;
   emit: (event: AgentEvent) => void;
+  /** Grant-scoped MCP bridge for daemon extension tools (Cursor ACP inject). */
+  daemonToolBridge?: DaemonToolBridgeSession;
 }
 
 export interface ExternalRuntimeRunner {

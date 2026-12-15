@@ -96,10 +96,17 @@ export const OPERATING_DEPARTMENTS = [
   { name: "工程部", match: /工程|研发|开发|技术/ },
   { name: "质量部", match: /质量|测试|审查/ },
   { name: "运营部", match: /运营|增长|客服|财务|支持/ },
+  { name: "总裁办", match: /总裁|总办/ },
 ] as const;
 
 /** Standard seats: position title → default talent pack used at hire / research routing. */
 export const OPERATING_SEATS = [
+  {
+    title: "总裁助理",
+    department: "总裁办",
+    charter: "负责替负责人处理日常事务：整理待办、跟进承诺、准备简报，并把需要拍板的事连同建议送上来。无实现权、无发布权、无付款权。",
+    talentTemplateId: "specialized-chief-of-staff",
+  },
   {
     title: "研发负责人",
     department: "工程部",
@@ -151,7 +158,8 @@ export const OPERATING_SEATS = [
   {
     title: "增长运营",
     department: "运营部",
-    charter: "负责获客、渠道与增长实验。无发布权、无付款权。",
+    charter:
+      "负责获客、渠道与增长实验。有条件发布权（须负责人确认后经连接器发布），无付款权。",
     talentTemplateId: "marketing-growth-hacker",
   },
   {
@@ -289,6 +297,9 @@ export class OrganizationService {
           continue;
         }
         positions.push(this.createSeat(companyId, department.id, seat));
+      }
+      for (const seat of OPERATING_SEATS) {
+        this.syncSeatTemplateCharter(companyId, seat);
       }
       return positions;
     })();
@@ -858,6 +869,8 @@ export class OrganizationService {
         name: seat.title,
         charter: seat.charter,
       });
+    } else {
+      this.syncSeatTemplateCharter(companyId, seat, template);
     }
     return this.createPosition({
       companyId,
@@ -865,6 +878,36 @@ export class OrganizationService {
       templateId: template.id,
       title: seat.title,
     });
+  }
+
+  private syncSeatTemplateCharter(
+    companyId: string,
+    seat: { title: string; charter: string },
+    template?: PositionTemplate,
+  ): PositionTemplate | undefined {
+    if (seat.title !== "增长运营") return template;
+    const current =
+      template
+      ?? (this.db
+        .prepare(
+          `SELECT id, company_id AS companyId, name, charter, version
+          FROM company_position_templates
+          WHERE company_id = ? AND name = ?
+          ORDER BY created_at, id`,
+        )
+        .get(companyId, seat.title) as PositionTemplate | undefined);
+    if (!current) return template;
+    if (
+      !current.charter.includes("无发布权")
+      || current.charter.includes("有条件发布权")
+    ) {
+      return current;
+    }
+    const now = this.clock.now();
+    this.db.prepare(
+      `UPDATE company_position_templates SET charter = ?, updated_at = ? WHERE id = ?`,
+    ).run(seat.charter, now, current.id);
+    return { ...current, charter: seat.charter };
   }
 
   private insertWithTimestamps(

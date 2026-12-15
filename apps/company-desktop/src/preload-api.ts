@@ -66,6 +66,13 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.materials.remove",
   "company.figma.authStatus",
   "company.figma.beginAuth",
+  "company.publish.listAccounts",
+  "company.publish.confirmDraft",
+  "company.publish.beginXiaohongshuLogin",
+  "company.publish.confirmXiaohongshuLogin",
+  "company.publish.beginToutiaoLogin",
+  "company.publish.confirmToutiaoLogin",
+  "company.publish.disconnectAccount",
 ]);
 
 export type CompanyIpc = {

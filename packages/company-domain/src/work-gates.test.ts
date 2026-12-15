@@ -359,6 +359,35 @@ describe("WorkGates", () => {
     ).toEqual({ validatorId: "company.self_check", status: "passed" });
   });
 
+  it("keeps a recurring assignment in progress after a successful round", () => {
+    const { gates, item, employee, db } = openFixture();
+    const spec = gates.upsertDraft({
+      workItemId: item.id,
+      kind: "spec",
+      content: "范围",
+      actorId: employee.id,
+    });
+    gates.acceptArtifact({ artifactId: spec.id, actorId: employee.id });
+    const plan = gates.upsertDraft({
+      workItemId: item.id,
+      kind: "plan",
+      content: "实现",
+      actorId: employee.id,
+    });
+    gates.acceptArtifact({ artifactId: plan.id, actorId: employee.id });
+    db.prepare(`UPDATE company_work_items SET expected_outcome = ? WHERE id = ?`).run("循环 · 每天 09:00", item.id);
+    gates.linkRun({
+      workItemId: item.id,
+      runId: "run_loop_1",
+      planArtifactId: plan.id,
+    });
+
+    gates.onRunTerminal({ runId: "run_loop_1", outcome: "succeeded" });
+    expect(
+      db.prepare("SELECT state FROM company_work_items WHERE id = ?").get(item.id),
+    ).toEqual({ state: "in_progress" });
+  });
+
   it("opens a fix when a succeeded run already has a blocking failed validation", () => {
     const { gates, item, employee, db } = openFixture();
     const spec = gates.upsertDraft({

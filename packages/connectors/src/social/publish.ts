@@ -96,8 +96,11 @@ export class SocialPublishService {
       .prepare(`SELECT state, result_json FROM core_connector_actions WHERE id = ?`)
       .get(actionId) as { state: ConnectorActionRecord["state"]; result_json: string | null };
     const body = row.result_json
-      ? (JSON.parse(row.result_json) as { externalId?: string; url?: string; error?: string })
+      ? (JSON.parse(row.result_json) as { externalId?: string; url?: string; error?: string; summary?: string })
       : {};
+    if (row.state === "succeeded" && (body.summary === "submitted" || body.summary === "reviewing")) {
+      return result(request, "submitted", { proposalId: actionId });
+    }
     const status: PublishStatus =
       row.state === "succeeded" ||
       row.state === "failed" ||

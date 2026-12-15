@@ -17,6 +17,8 @@ import type {
   BrowserSnapshot,
   BrowserTab,
   BrowserTypeInput,
+  NoteLookup,
+  NoteReceipt,
 } from "@forge/protocol";
 
 const RESPONSE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -50,6 +52,10 @@ export class DesktopBrowserBackend implements BrowserBackend {
     return this.request("listTabs", {});
   }
 
+  lookupNote(input: NoteLookup): Promise<NoteReceipt | null> {
+    return this.request("lookupNote", input);
+  }
+
   open(input: BrowserOpenInput): Promise<BrowserTab> {
     return this.request("open", input);
   }
@@ -68,6 +74,10 @@ export class DesktopBrowserBackend implements BrowserBackend {
 
   clickText(tabId: string, text: string): Promise<void> {
     return this.request("clickText", { tabId, text });
+  }
+
+  setPublishLock(tabId: string, locked: boolean, editorUrl: string): Promise<void> {
+    return this.request("setPublishLock", { tabId, locked, editorUrl });
   }
 
   type(input: BrowserTypeInput): Promise<void> {

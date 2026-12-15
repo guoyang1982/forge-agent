@@ -1,6 +1,63 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@forge/protocol";
-import { mapAcpUpdate } from "./acp-runtime.js";
+import { AcpClient } from "./acp-client.js";
+import { acpSessionPool } from "./acp-session-pool.js";
+import { mapAcpUpdate, prewarmAcpRuntime, runAcpRuntime } from "./acp-runtime.js";
+
+describe("turn-scoped ACP servers", () => {
+  it("closes the client when session/new fails before the pool owns it", async () => {
+    const close = vi.fn();
+    const spawn = vi.spyOn(AcpClient, "spawn").mockReturnValue({
+      onStderr() {}, initialize: async () => ({}), close,
+      async sessionNew() { throw new Error("MCP startup failed"); },
+    } as unknown as AcpClient);
+    try {
+      await expect(runAcpRuntime({
+        provider: { binary: "fake" }, providerKey: "test-mcp", providerLabel: "Fake",
+        sessionId: "failed-session", cwd: "/project", emit() {}, turnScoped: true,
+        request: { cwd: "/project", message: "只列账号" },
+        buildSessionParams: () => ({ mcpServers: [{ name: "forge-daemon-tools" }] }),
+      })).rejects.toThrow("MCP startup failed");
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
+  it("does not adopt a prewarm or reuse a previous grant; ordinary turns keep their pool", async () => {
+    const sessionNew = vi.fn(async () => "acp-id");
+    const close = vi.fn();
+    const spawn = vi.spyOn(AcpClient, "spawn").mockImplementation(() => ({
+      onStderr() {}, initialize: async () => ({}), sessionNew,
+      isRunning: () => true, close, setPermissionHandler() {},
+      async *promptStream() { yield { kind: "result", stopReason: "end_turn" }; },
+    } as unknown as AcpClient));
+    const options = {
+      provider: { binary: "fake" }, providerKey: "test-mcp", providerLabel: "Fake",
+      sessionId: "same-session", cwd: "/project", emit() {},
+      request: { cwd: "/project", message: "只列账号" },
+    };
+    try {
+      await prewarmAcpRuntime(options);
+      for (const name of ["grant-a", "grant-b"]) {
+        await runAcpRuntime({
+          ...options, turnScoped: true,
+          buildSessionParams: () => ({ mcpServers: [{ name }] }),
+        });
+        expect(sessionNew).toHaveBeenLastCalledWith(expect.objectContaining({
+          mcpServers: [{ name }],
+        }));
+      }
+      expect(close).toHaveBeenCalledTimes(2);
+      await runAcpRuntime(options);
+      await runAcpRuntime(options);
+      expect(spawn).toHaveBeenCalledTimes(3);
+    } finally {
+      await acpSessionPool.releaseAll();
+      spawn.mockRestore();
+    }
+  });
+});
 
 describe("ACP runtime updates", () => {
   it("emits running tool activity when raw input arrives in a tool update", () => {

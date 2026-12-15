@@ -96,6 +96,19 @@ describe("acp-prompt", () => {
     expect(text).toContain("写个新的小游戏");
   });
 
+  it("does not override owner confirmation for Cursor publishing runs", () => {
+    const text = expandRunPromptText({
+      ...request("准备小红书稿件"),
+      companyWorkItemId: "work_1",
+      runtime: { provider: "cursor" },
+      requestedDaemonTools: ["connector_list_publish_accounts", "connector_publish"],
+    });
+    expect(text).toContain("forge-daemon-tools");
+    expect(text).toContain("connector_list_publish_accounts first");
+    expect(text).toContain("owner explicitly confirms");
+    expect(text).not.toContain("Do not ask the user");
+  });
+
   it("tells unattended company runs to finish without waiting for confirm", () => {
     const text = expandRunPromptText({
       ...request("实现已接受的计划"),

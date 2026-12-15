@@ -358,6 +358,29 @@ export interface RpcContractMap {
     params: AppendSessionMessageInput;
     result: { ok: true };
   };
+  "daemon.tools.createGrant": {
+    params: {
+      allowedTools: string[];
+      expiresInMs?: number;
+      runId?: string;
+      sessionId?: string;
+    };
+    result: { grantId: string; token: string; expiresAt: string; allowedTools: string[] };
+  };
+  "daemon.tools.revokeGrant": {
+    params: { grantId?: string; token?: string };
+    result: { ok: true; revoked: boolean };
+  };
+  "daemon.tools.list": {
+    params: { token: string };
+    result: {
+      tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
+    };
+  };
+  "daemon.tools.call": {
+    params: { token: string; name: string; arguments?: Record<string, unknown> };
+    result: { content: string };
+  };
 }
 
 export interface SessionDto {

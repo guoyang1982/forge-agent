@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { connectPublishAccount, type PublishRequest, type PublishResult } from "@forge/connectors";
 import { ForgeStore } from "@forge/store";
 import { createBuiltinRegistry, type ToolContext } from "@forge/tools";
-import { attachPublishTool } from "./publish-tool.js";
+import { listDaemonExtensionTools } from "./catalog.js";
+import { registerDaemonExtensionTools } from "./register.js";
 
-const migrationsDir = join(import.meta.dirname, "..", "..", "..", "..", "migrations");
+const migrationsDir = join(import.meta.dirname, "..", "..", "..", "migrations");
 const roots: string[] = [];
 const stores: ForgeStore[] = [];
 const subject = { kind: "human", id: "local" };
@@ -19,7 +20,7 @@ afterEach(() => {
 });
 
 function openStore(): ForgeStore {
-  const root = mkdtempSync(join(tmpdir(), "forge-publish-tool-"));
+  const root = mkdtempSync(join(tmpdir(), "forge-daemon-extensions-publish-"));
   roots.push(root);
   const store = ForgeStore.open({
     dbPath: join(root, "data.db"),
@@ -30,10 +31,20 @@ function openStore(): ForgeStore {
   return store;
 }
 
-describe("attachPublishTool", () => {
+describe("daemon-extensions publish", () => {
+  it("lists publish tools in catalog", () => {
+    const names = listDaemonExtensionTools().map((t) => t.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "connector_list_publish_accounts",
+        "connector_publish",
+      ]),
+    );
+  });
+
   it("does nothing until a publish runtime is attached", async () => {
     const registry = createBuiltinRegistry();
-    attachPublishTool(registry, {});
+    registerDaemonExtensionTools(registry, {});
     const result = await registry.execute(
       { id: "1", name: "connector_publish", arguments: {} },
       ctx,
@@ -61,7 +72,7 @@ describe("attachPublishTool", () => {
     });
     const seen: PublishRequest[] = [];
     const registry = createBuiltinRegistry();
-    attachPublishTool(registry, {
+    registerDaemonExtensionTools(registry, {
       publish: {
         db: store.db,
         subject,

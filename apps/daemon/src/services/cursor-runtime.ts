@@ -12,8 +12,11 @@ import type {
   RuntimeProbeResult,
 } from "@forge/protocol";
 import { prewarmAcpRuntime, runAcpRuntime } from "./acp-runtime.js";
-import { loadForgeAcpMcpServers } from "./acp-mcp-bridge.js";
 import { invalidateCli, resolveCli } from "./cli-binary.js";
+import {
+  buildExternalRuntimeMcpServers,
+  type DaemonToolBridgeSession,
+} from "./external-runtime-mcp.js";
 
 interface CursorRuntimeOptions {
   cwd: string;
@@ -22,6 +25,7 @@ interface CursorRuntimeOptions {
   priorHistory?: string;
   signal?: AbortSignal;
   emit: (event: AgentEvent) => void;
+  daemonToolBridge?: DaemonToolBridgeSession;
 }
 
 const CURSOR_BIN_CANDIDATES = ["cursor-agent", "agent"] as const;
@@ -492,6 +496,7 @@ export async function runCursorRuntime(options: CursorRuntimeOptions): Promise<R
     providerKey: "cursor",
     providerLabel: "Cursor Agent",
     acpArgsKey: cursorAcpArgsKey(options.request),
+    turnScoped: Boolean(options.daemonToolBridge),
     provider: {
       binary,
       acpArgs: toCursorAcpArgs(options.request),
@@ -500,7 +505,10 @@ export async function runCursorRuntime(options: CursorRuntimeOptions): Promise<R
     authenticateMethodId: "cursor_login",
     shouldAuthenticate: () => !process.env.CURSOR_API_KEY,
     buildSessionParams: (request, cwd) => {
-      const mcpServers = loadForgeAcpMcpServers(cwd);
+      const mcpServers = buildExternalRuntimeMcpServers({
+        cwd,
+        bridge: options.daemonToolBridge,
+      });
       return {
         model: request.runtime?.model,
         mode: request.runtime?.permissionMode,
@@ -532,7 +540,8 @@ function cursorAcpRuntimeOptions(
     authenticateMethodId: "cursor_login",
     shouldAuthenticate: () => !process.env.CURSOR_API_KEY,
     buildSessionParams: (req, workdir) => {
-      const mcpServers = loadForgeAcpMcpServers(workdir);
+      // Prewarm has no run-scoped grant; do not inject forge-daemon-tools.
+      const mcpServers = buildExternalRuntimeMcpServers({ cwd: workdir });
       return {
         model: req.runtime?.model,
         mode: req.runtime?.permissionMode,

@@ -12,6 +12,7 @@ export type PublishStatus =
   | "invalid_request"
   | "denied"
   | "require_approval"
+  | "submitted"
   | "succeeded"
   | "failed"
   | "unknown"

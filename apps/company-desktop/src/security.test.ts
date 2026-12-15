@@ -83,7 +83,7 @@ describe("company renderer guardrails", () => {
   });
 
   it("lays out the board, item workbench, overview, projects, organization and flow settings", () => {
-    for (const page of ["board", "overview", "projects", "organization", "flows"]) {
+    for (const page of ["board", "overview", "projects", "organization", "publishAccounts", "flows"]) {
       expect(markup).toMatch(new RegExp(`data-page="${page}"`));
       expect(markup).toMatch(new RegExp(`data-nav="${page}"`));
     }
@@ -158,9 +158,26 @@ describe("company renderer guardrails", () => {
     expect(app).toContain("setOrgTab");
   });
 
+  it("keeps publish accounts under company settings and a summary on organization", () => {
+    expect(markup).toContain('data-page="publishAccounts"');
+    expect(markup).toContain('data-nav="publishAccounts"');
+    expect(markup).toContain('id="publishAccounts"');
+    expect(markup).toContain('id="orgPublishSummary"');
+    expect(markup).toContain("管理发布账号");
+    expect(app).toContain("company.publish.listAccounts");
+    expect(app).toContain("company.publish.beginXiaohongshuLogin");
+    expect(app).toContain("去连接账号");
+    expect(app).toContain('showPage("publishAccounts")');
+  });
+
+  it("offers connect-publish-account quick action like Figma auth", () => {
+    expect(app).toContain("data-connect-publish");
+    expect(app).toMatch(/去连接账号/);
+  });
+
   it("gives projects their own page with flow and workspace on each card", () => {
     const nav = markup.slice(markup.indexOf('class="nav-list"'), markup.indexOf('class="rail-foot"'));
-    const order = ["overview", "board", "projects", "organization", "flows"].map((page) => nav.indexOf(`data-nav="${page}"`));
+    const order = ["overview", "board", "projects", "organization", "publishAccounts", "flows"].map((page) => nav.indexOf(`data-nav="${page}"`));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(markup).toContain('id="projectForm"');
     expect(markup).toContain('id="newProjectWorkspace"');

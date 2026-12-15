@@ -9,6 +9,7 @@ export interface AcpWarmSession {
   model?: string;
   mode?: string;
   acpArgsKey: string;
+  turnScoped?: boolean;
   lastUsedAt: number;
 }
 
@@ -182,6 +183,7 @@ class AcpSessionPool {
     model?: string;
     mode?: string;
     acpArgsKey: string;
+    turnScoped?: boolean;
     create: () => Promise<{ client: AcpClient; acpSessionId: string }>;
   }): Promise<{
     client: AcpClient;
@@ -193,7 +195,7 @@ class AcpSessionPool {
     this.evictIdle();
     const poolKey = this.key(options.providerKey, options.forgeSessionId);
     const existing = this.sessions.get(poolKey);
-    if (existing && this.isCompatible(existing, options)) {
+    if (!options.turnScoped && existing && !existing.turnScoped && this.isCompatible(existing, options)) {
       existing.lastUsedAt = Date.now();
       return {
         client: existing.client,
@@ -204,8 +206,10 @@ class AcpSessionPool {
     }
     if (existing) await this.releaseKey(poolKey);
 
-    const adopted = await this.adoptCwdPrewarm(options, poolKey);
-    if (adopted) return adopted;
+    if (!options.turnScoped) {
+      const adopted = await this.adoptCwdPrewarm(options, poolKey);
+      if (adopted) return adopted;
+    }
 
     const created = await options.create();
     this.sessions.set(poolKey, {
@@ -217,6 +221,7 @@ class AcpSessionPool {
       model: options.model,
       mode: options.mode,
       acpArgsKey: options.acpArgsKey,
+      turnScoped: options.turnScoped,
       lastUsedAt: Date.now(),
     });
     return { ...created, reused: false, previousMode: undefined };
@@ -324,7 +329,7 @@ class AcpSessionPool {
     const session = this.sessions.get(poolKey);
     if (!session) return;
     this.sessions.delete(poolKey);
-    if (recycleToPrewarm && this.recycleSessionToPrewarm(session)) return;
+    if (recycleToPrewarm && !session.turnScoped && this.recycleSessionToPrewarm(session)) return;
     this.closeWarmSession(session);
   }
 

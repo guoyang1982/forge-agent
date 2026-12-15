@@ -29,6 +29,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isTerminalRunState } from "@forge/execution";
 import type { ForgeDaemonContext } from "./context.js";
+import { publishReview, publishReviewedPost, syncNoteReceipt } from "./company-publish.js";
 import {
   formatEmployeeReport,
   formatSplitProgressSummary,
@@ -43,7 +44,8 @@ import {
 
 export const LIFECYCLE_FLOW_NAME = "产品全流程";
 
-export type LifecycleStatus = "wait_you" | "running" | "queued" | "paused" | "returned" | "done" | "dropped";
+export type LifecycleStatus = "wait_you" | "running" | "queued" | "paused" | "returned" | "done" | "dropped"
+  | "submitted" | "reviewing" | "published" | "rejected";
 
 export type LifecycleAction =
   | "pass"
@@ -898,13 +900,17 @@ export async function lifecycleOnRunTerminal(deps: LifecycleDeps, runId: string,
     workItemId: item.id,
     stepId: step.id,
     stepSeq: link.seq,
-    status: step.confirm ? "waiting" : "delivered",
+    status: isEmployeeLoop(item) || !step.confirm ? "delivered" : "waiting",
     title: stepOutputName(step),
     bodyMd: body || "（执行完成，没有文字结果）",
     sourceKind: "run",
     sourceRef: runId,
     createdBy: item.assigneeId ?? "system",
   });
+  if (isEmployeeLoop(item)) {
+    keepEmployeeLoopOpen(context, readItem(context, item.id));
+    return;
+  }
   if (step.confirm) {
     postStepHandoffComment(context, item, step, handed.bodyMd, handed.version);
     return;
@@ -1730,12 +1736,66 @@ export function acceptanceCriteria(outputs: StepOutput[], flow: CompanyFlow): st
 
 // ─── projections ────────────────────────────────────────────────────────
 
+function isEmployeeLoop(item: { expectedOutcome?: string | null }): boolean {
+  return String(item.expectedOutcome || "").startsWith("循环");
+}
+
+/** A finished loop round is filed, not sent to review. The next cron starts another run. */
+function keepEmployeeLoopOpen(context: ForgeDaemonContext, item: ItemRow): ItemRow {
+  if (!isEmployeeLoop(item) || activeRunId(context, item.id)) return item;
+  const now = clock.now();
+  if (item.flowStepId) {
+    context.store.db
+      .prepare(
+        `UPDATE company_step_outputs
+         SET status = 'delivered', updated_at = ?
+         WHERE work_item_id = ? AND step_id = ? AND status = 'waiting'`,
+      )
+      .run(now, item.id, item.flowStepId);
+  }
+  if (item.state === "waiting_approval" || item.state === "submitted" || item.state === "verifying") {
+    context.store.db
+      .prepare(`UPDATE company_work_items SET state = 'in_progress', updated_at = ? WHERE id = ?`)
+      .run(now, item.id);
+  }
+  const marker = "loop-kept";
+  const already = context.store.db
+    .prepare(
+      `SELECT 1 AS ok FROM company_work_comments WHERE work_item_id = ? AND body LIKE ? LIMIT 1`,
+    )
+    .get(item.id, `%${marker}%`) as { ok: number } | undefined;
+  if (!already && item.assigneeId) {
+    try {
+      new CommentService(context.store.db, clock).add({
+        workItemId: item.id,
+        authorKind: "employee",
+        authorId: item.assigneeId,
+        body: formatEmployeeReport({
+          headline: `这一轮先收下（${item.expectedOutcome}）`,
+          summary: "这是周期性任务，做完一轮不会停在审核里。",
+          next: "到点会再跑一轮，不用点确认。",
+          marker,
+        }),
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  return readItem(context, item.id);
+}
+
 function displayStatus(context: ForgeDaemonContext, item: ItemRow, step: FlowStep | undefined, latest: StepOutput | null, enteredByReject: boolean): LifecycleStatus {
   if (item.state === "cancelled") return "dropped";
   if (item.state === "completed" || step?.terminal) return "done";
   if (item.pausedAt) return "paused";
   if (isHumanStep(step)) return "wait_you";
-  if (latest && latest.stepId === step?.id && latest.status === "waiting") return "wait_you";
+  if (latest && latest.stepId === step?.id && latest.status === "waiting") {
+    if (step?.role === "custom" && latest.stepSeq === item.flowStepSeq && latest.bodyMd.includes("-browser-account")) {
+      const submission = publishReview(context, latest, `${item.title}\n${item.problem}`)?.submission;
+      if (submission) return submission.status;
+    }
+    return "wait_you";
+  }
   // Owner-facing gate states beat a stale / interrupted run link — otherwise the
   // workbench stays on「执行中」after the agent already finished (or was recovered).
   if (item.state === "waiting_approval" || item.state === "submitted" || item.state === "verifying") {
@@ -1761,6 +1821,7 @@ function displayStatus(context: ForgeDaemonContext, item: ItemRow, step: FlowSte
   if (enteredByReject) return "returned";
   if (item.state === "ready" && step && (step.role === "build" || step.role === "review" || step.role === "custom")) return "queued";
   if (item.state === "blocked") return "returned";
+  if (isEmployeeLoop(item) && !activeRunId(context, item.id)) return "queued";
   return "running";
 }
 
@@ -1817,12 +1878,15 @@ export function workPanelStage(input: {
   status: string;
   stepRole?: string | null;
   draftError?: string | null;
+  loop?: boolean;
 }): WorkPanelStage {
   const status = String(input.status || "");
   const role = String(input.stepRole || "");
   if (status === "dropped" || status === "cancelled") return "cancelled";
   if (status === "done" || status === "completed") return "done";
-  if (status === "returned" || status === "blocked" || input.draftError) return "blocked";
+  if (status === "returned" || status === "blocked" || status === "rejected" || input.draftError) return "blocked";
+  if (status === "submitted" || status === "reviewing" || status === "published") return "review";
+  if (input.loop && (status === "queued" || status === "running")) return "doing";
   if (role === "review" || role === "acceptance") return "review";
   if (status === "wait_you" && role !== "research" && role !== "decision") return "review";
   if (status === "running") return "doing";
@@ -1859,7 +1923,7 @@ export function lifecycleBoard(deps: LifecycleDeps, companyId: string): Record<s
   const items = rows.map((row) => {
     const itemFlow = service.itemFlow(row.id);
     const step = itemFlow?.steps.find((entry) => entry.id === row.flowStepId);
-    const item = resumeIdleStep(deps, row, step);
+    const item = keepEmployeeLoopOpen(context, resumeIdleStep(deps, row, step));
     const latest = step ? lifecycle.latest(item.id, step.id) : null;
     const rejected = enteredCurrentStepByReject(service, item);
     const status = displayStatus(context, item, step, latest, rejected.byReject);
@@ -1877,7 +1941,7 @@ export function lifecycleBoard(deps: LifecycleDeps, companyId: string): Record<s
       stepId: item.flowStepId,
       seq: item.flowStepSeq,
       status,
-      stage: workPanelStage({ status, stepRole: step?.role, draftError }),
+      stage: workPanelStage({ status, stepRole: step?.role, draftError, loop: isEmployeeLoop(item) }),
       owner: status === "wait_you" && isHumanStep(step) ? "你" : name(item.assigneeId),
       assigneeId: item.assigneeId,
       waitingOutput: status === "wait_you" && latest?.status === "waiting" ? { name: latest.title, version: latest.version } : null,
@@ -2130,9 +2194,75 @@ function healStaleSplitChildrenForDetail(context: ForgeDaemonContext, parentId: 
   }
 }
 
+function currentPublishReview(deps: LifecycleDeps, item: ItemRow) {
+  if (item.state !== "waiting_approval" || item.pausedAt || !item.assigneeId || !item.flowStepId) return null;
+  const { context } = deps;
+  const output = store(context).latest(item.id, item.flowStepId);
+  if (output?.status !== "waiting" || output.stepSeq !== item.flowStepSeq
+    || output.createdBy !== item.assigneeId || !output.bodyMd.includes("-browser-account")) return null;
+  const flow = flows(context).itemFlow(item.id);
+  const step = flow?.steps.find((entry) => entry.id === item.flowStepId);
+  if (!step?.confirm || step.role !== "custom" || !flow?.steps.some((s) => s.id === step.onPass && s.terminal)) {
+    return null;
+  }
+  const employee = context.company.org.tree(item.companyId).employees.find((e) => e.id === item.assigneeId);
+  if (employee?.status !== "active" || !employee.profile?.tools?.includes("connector_publish")
+    || deps.accessDenied(item.companyId, employee.id, null) || activeRunId(context, item.id)) return null;
+  return publishReview(context, output, `${item.title}\n${item.problem}`);
+}
+
+/** Resume accepted submissions after restart, without replaying an approval or posting again. */
+export async function syncSubmittedNotes(deps: LifecycleDeps) {
+  const { context } = deps;
+  if (!context.localPublish?.lookupNote) return;
+  const candidates = context.store.db.prepare(`
+    SELECT DISTINCT w.id FROM company_work_items w
+    JOIN company_step_outputs o ON o.work_item_id = w.id AND o.company_id = w.company_id
+      AND o.step_id = w.flow_step_id AND o.step_seq = w.flow_step_seq
+    WHERE w.state = 'waiting_approval' AND w.paused_at IS NULL AND o.status = 'waiting'
+      AND o.body_md LIKE '%xiaohongshu-browser-account%'
+  `).all() as { id: string }[];
+  for (const { id } of candidates) {
+    const item = readItem(context, id);
+    const review = currentPublishReview(deps, item);
+    if (!review?.submission?.canSync || !item.assigneeId) continue;
+    const current = () => {
+      const latest = currentPublishReview(deps, readItem(context, id));
+      return latest?.fingerprint === review.fingerprint && latest.submission?.id === review.submission?.id
+        && latest.submission?.status === review.submission?.status && !!latest.submission?.canSync;
+    };
+    await syncNoteReceipt(context, id, item.assigneeId, review, current, async () => {
+      await lifecycleAct(deps, {
+        companyId: item.companyId, workItemId: id, action: "pass", actorId: "ceo", expectedSeq: item.flowStepSeq,
+      });
+    });
+  }
+}
+
+export async function confirmPublishDraft(
+  deps: LifecycleDeps, companyId: string, workItemId: string, fingerprint: string,
+  verifiedUnpublishedId?: string,
+) {
+  const item = readItem(deps.context, workItemId);
+  if (item.companyId !== companyId || !item.assigneeId) throw new LifecycleRequestError("work item not found");
+  const review = currentPublishReview(deps, item);
+  if (!review || review.fingerprint !== fingerprint) {
+    throw new LifecycleRequestError("待审稿、负责人或账号已变更，请刷新并重新核对后再发布");
+  }
+  if (!review.connected) throw new LifecycleRequestError(`请先连接${review.platform}账号`);
+  return publishReviewedPost(deps.context, workItemId, item.assigneeId, review, async () => {
+    const latest = currentPublishReview(deps, readItem(deps.context, workItemId));
+    if (latest?.fingerprint !== fingerprint) return false;
+    await lifecycleAct(deps, {
+      companyId, workItemId, action: "pass", actorId: "ceo", expectedSeq: item.flowStepSeq,
+    });
+    return true;
+  }, verifiedUnpublishedId);
+}
+
 export function lifecycleDetail(deps: LifecycleDeps, companyId: string, workItemId: string): Record<string, unknown> {
   const { context } = deps;
-  const item = readItem(context, workItemId);
+  let item = readItem(context, workItemId);
   if (item.companyId !== companyId) throw new LifecycleRequestError("work item not found");
   const service = flows(context);
   // Heal stale split children before projecting status — avoids「假执行中」.
@@ -2148,6 +2278,7 @@ export function lifecycleDetail(deps: LifecycleDeps, companyId: string, workItem
       if (child.state === "in_progress") maybePostRunProgressPing(context, child.id);
     }
   }
+  item = keepEmployeeLoopOpen(context, item);
   const flow = service.itemFlow(item.id);
   if (!flow) throw new LifecycleRequestError("项目没有绑定流程");
   const lifecycle = store(context);
@@ -2159,6 +2290,8 @@ export function lifecycleDetail(deps: LifecycleDeps, companyId: string, workItem
   const rejected = enteredCurrentStepByReject(service, item);
   const status = displayStatus(context, item, step, latest, rejected.byReject);
   const index = flow.steps.findIndex((entry) => entry.id === item.flowStepId);
+  const publication = latest && ["submitted", "reviewing", "published", "rejected"].includes(status)
+    ? publishReview(context, latest, `${item.title}\n${item.problem}`) : null;
   const next = index >= 0 && step && !step.terminal ? flow.steps.find((entry) => entry.id === (step.onPass ?? flow.steps[index + 1]?.id)) : undefined;
   const split = service.splitStatus(item.id);
   const workspaceRoot = resolveWorkItemWorkspaceRoot(context, item.projectId, item.assigneeId);
@@ -2190,6 +2323,11 @@ export function lifecycleDetail(deps: LifecycleDeps, companyId: string, workItem
       return id ? { id, name: name(id) } : null;
     })(),
     next: next ? { stepId: next.id, name: next.name } : null,
+    publishReview: status === "wait_you" && step?.role === "custom" && latest?.status === "waiting"
+      ? currentPublishReview(deps, item) : null,
+    publication: publication?.submission ? {
+      platform: publication.platform, status, canSync: publication.submission.canSync, url: publication.submission.url,
+    } : null,
     returned: rejected.byReject ? { reason: rejected.reason, fromStepId: rejected.from } : null,
     draftError: draftErrors.get(item.id) ?? null,
     runProgress: status === "running" || status === "queued"

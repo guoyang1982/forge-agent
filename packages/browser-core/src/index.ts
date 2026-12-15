@@ -24,6 +24,7 @@ export interface BrowserBackend {
   snapshot(tabId: string): Promise<BrowserSnapshot>;
   click(input: BrowserElementActionInput): Promise<void>;
   clickText(tabId: string, text: string): Promise<void>;
+  setPublishLock?(tabId: string, locked: boolean, editorUrl: string): Promise<void>;
   type(input: BrowserTypeInput): Promise<void>;
   screenshot(tabId: string): Promise<BrowserScreenshot>;
   close(tabId: string): Promise<void>;
@@ -65,6 +66,11 @@ export class BrowserService {
   snapshot(tabId: string, backendId?: BrowserBackendId): Promise<BrowserSnapshot> { return this.backend(backendId).snapshot(tabId); }
   click(input: BrowserElementActionInput): Promise<void> { return this.backend(input.backendId).click(input); }
   clickText(tabId: string, text: string, backendId?: BrowserBackendId): Promise<void> { return this.backend(backendId).clickText(tabId, text); }
+  setPublishLock(tabId: string, locked: boolean, editorUrl: string): Promise<void> {
+    const backend = this.backend("iab");
+    if (!backend.setPublishLock) throw new Error("请先更新 Forge 桌面端再自动发布");
+    return backend.setPublishLock(tabId, locked, editorUrl);
+  }
   type(input: BrowserTypeInput): Promise<void> { return this.backend(input.backendId).type(input); }
   screenshot(tabId: string, backendId?: BrowserBackendId): Promise<BrowserScreenshot> { return this.backend(backendId).screenshot(tabId); }
   close(tabId: string, backendId?: BrowserBackendId): Promise<void> { return this.backend(backendId).close(tabId); }

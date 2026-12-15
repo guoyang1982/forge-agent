@@ -105,10 +105,13 @@ export function forgeAgentRunInput(request: RunRequest): RunRequest {
     channelRun: request.channelRun,
     autoApply: request.autoApply,
     companyWorkItemId: request.companyWorkItemId,
+    talentSkillIds: request.talentSkillIds,
+    strictTalentSkills: request.strictTalentSkills,
     // Company digital-employee identity — must survive durable step serialization.
     personaPrompt: request.personaPrompt,
     personaLabel: request.personaLabel,
     personaExpected: request.personaExpected,
+    requestedDaemonTools: request.requestedDaemonTools,
     files: request.files,
     attachments: request.attachments,
   };
@@ -166,10 +169,13 @@ export class ForgeAgentStepExecutor implements StepExecutor {
       };
     }
 
-    const request = applyUnattendedRunFlags(
-      parseForgeAgentStepInput(input.input),
-      this.options.unattendedFromRun?.(input.runId),
-    );
+    const company = this.options.unattendedFromRun?.(input.runId);
+    const request = applyUnattendedRunFlags(parseForgeAgentStepInput(input.input), company);
+    // Only a company dispatch supplies employee capabilities. A chat request
+    // cannot opt into the daemon bridge by setting fields in its step input.
+    if (!company?.companyWorkItemId || company.companyWorkItemId !== request.companyWorkItemId) {
+      delete request.requestedDaemonTools;
+    }
     const emit = (event: AgentEvent) => {
       const linked =
         event.type === "session_start" || event.type === "done"

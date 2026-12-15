@@ -16,7 +16,9 @@ import type {
 } from "@forge/execution";
 import type { EventStore } from "@forge/event-store";
 import type { ApprovalService } from "@forge/policy";
-import type { ReloadRuntimeResult } from "@forge/protocol";
+import type { DaemonExtensionContext } from "@forge/daemon-extensions";
+import type { NoteLookup, NoteReceipt, ReloadRuntimeResult } from "@forge/protocol";
+import type { ToolGrantStore } from "../services/tool-grant-store.js";
 import type { SessionStore } from "@forge/session";
 import type { BudgetLedgerService } from "@forge/usage-ledger";
 import type { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
@@ -66,7 +68,10 @@ export interface ForgeDaemonContext extends DaemonContext {
   getRuntime: () => Promise<ForgeRuntime>;
   reloadRuntime: () => Promise<ReloadRuntimeResult>;
   shutdownRuntime: () => Promise<void>;
+  toolGrants: ToolGrantStore;
+  extensionTools: DaemonExtensionContext;
   localPublish?: {
+    lookupNote?(input: NoteLookup): Promise<NoteReceipt | null>;
     listAccounts(): Array<{ connectorId: string; accountId: string; name: string }>;
     listStates(): Array<{ connectorId: string; accountId: string; name: string; health: string }>;
     connect(): { connectorId: string; accountId: string; name: string };
@@ -74,5 +79,6 @@ export interface ForgeDaemonContext extends DaemonContext {
     confirmXiaohongshuLogin(): Promise<{ connectorId: string; accountId: string; name: string }>;
     beginToutiaoLogin(): Promise<{ status: "needs_auth"; loginUrl: string }>;
     confirmToutiaoLogin(): Promise<{ connectorId: string; accountId: string; name: string }>;
+    disconnectAccount?: (connectorAccountId: string) => void;
   };
 }

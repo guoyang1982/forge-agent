@@ -190,6 +190,9 @@ importers:
       '@forge/context':
         specifier: workspace:*
         version: link:../../packages/context
+      '@forge/daemon-extensions':
+        specifier: workspace:*
+        version: link:../../packages/daemon-extensions
       '@forge/evals':
         specifier: workspace:*
         version: link:../../packages/evals
@@ -214,6 +217,9 @@ importers:
       '@forge/marketplace':
         specifier: workspace:*
         version: link:../../packages/marketplace
+      '@forge/mcp-forge-bridge':
+        specifier: workspace:*
+        version: link:../mcp-forge-bridge
       '@forge/memory':
         specifier: workspace:*
         version: link:../../packages/memory
@@ -348,6 +354,25 @@ importers:
       esbuild:
         specifier: ^0.25.0
         version: 0.25.12
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.9
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(lightningcss@1.32.0)(terser@5.49.0)(tsx@4.22.3)(yaml@2.9.0)
+
+  apps/mcp-forge-bridge:
+    dependencies:
+      '@forge/daemon-client':
+        specifier: workspace:*
+        version: link:../../packages/daemon-client
+      '@forge/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.19.19
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -721,6 +746,31 @@ importers:
       vitest:
         specifier: ^3.0.9
         version: 3.2.4(@types/debug@4.1.13)(@types/node@26.1.2)(lightningcss@1.32.0)(terser@5.49.0)(tsx@4.22.3)(yaml@2.9.0)
+
+  packages/daemon-extensions:
+    dependencies:
+      '@forge/connectors':
+        specifier: workspace:*
+        version: link:../connectors
+      '@forge/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@forge/store':
+        specifier: workspace:*
+        version: link:../store
+      '@forge/tools':
+        specifier: workspace:*
+        version: link:../tools
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.19.19
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.9
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(lightningcss@1.32.0)(terser@5.49.0)(tsx@4.22.3)(yaml@2.9.0)
 
   packages/document-extract:
     dependencies:
@@ -2151,7 +2201,7 @@ packages:
 
   '@expo/bunyan@4.0.1':
     resolution: {integrity: sha512-+Lla7nYSiHZirgK+U/uYzsLv/X+HaJienbD5AKX1UQZHYfWaP+9uuQluRB4GrEVWF0GZ7vEVp/jzaOT9k/SQlg==}
-    engines: {node: '>=0.10.0'}
+    engines: {'0': node >=0.10.0}
 
   '@expo/cli@57.0.11':
     resolution: {integrity: sha512-ENXCwRyL8Q9qbabUmm0L6w9kXTmdGotW7eDEEWmUDXLPux+nEzNDqw0MzWQ5K3ZsXS51QmUJZg5yETB+6SnNRg==}

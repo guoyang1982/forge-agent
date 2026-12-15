@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ForgeStore } from "@forge/store";
 import { afterEach, describe, expect, it } from "vitest";
-import { CompanyService, OrganizationService } from "./index.js";
+import { CompanyService, OPERATING_SEATS, OrganizationService } from "./index.js";
 
 const migrationsDir = join(import.meta.dirname, "..", "..", "..", "migrations");
 const fixtureRoots: string[] = [];
@@ -73,6 +73,7 @@ describe("OrganizationService", () => {
 
     const first = org.ensureOperatingSeats(company.id);
     expect(first.map((position) => position.title)).toEqual([
+      "总裁助理",
       "研发负责人",
       "执行工程师",
       "前端工程师",
@@ -88,12 +89,15 @@ describe("OrganizationService", () => {
     expect(org.ensureOperatingSeats(company.id).map((position) => position.id))
       .toEqual(first.map((position) => position.id));
     expect(org.tree(company.id).departments.map((department) => department.name))
-      .toEqual(expect.arrayContaining(["产品部", "设计部", "工程部", "质量部", "运营部"]));
+      .toEqual(expect.arrayContaining(["产品部", "设计部", "工程部", "质量部", "运营部", "总裁办"]));
     const designSeat = first.find((position) => position.title === "设计师");
     const figmaSeat = first.find((position) => position.title === "高保真还原设计师");
     const designDept = org.tree(company.id).departments.find((department) => department.name === "设计部");
     expect(designSeat?.departmentId).toBe(designDept?.id);
     expect(figmaSeat?.departmentId).toBe(designDept?.id);
+    const assistant = first.find((position) => position.title === "总裁助理");
+    const office = org.tree(company.id).departments.find((department) => department.name === "总裁办");
+    expect(assistant?.departmentId).toBe(office?.id);
   });
 
   it("leaves existing seats in place and creates only missing operating titles", () => {
@@ -295,6 +299,29 @@ describe("OrganizationService", () => {
     expect(rehire.employment.positionId).toBe(engineer.id);
   });
 
+  it("gives 增长运营 conditional publish charter", () => {
+    const seat = OPERATING_SEATS.find((entry) => entry.title === "增长运营");
+    expect(seat?.charter).toBe(
+      "负责获客、渠道与增长实验。有条件发布权（须负责人确认后经连接器发布），无付款权。",
+    );
+  });
+
+  it("syncs legacy 增长运营 template charter on ensureOperatingSeats", () => {
+    const { companies, org, db } = openServices();
+    const company = companies.create({ name: "曜石" });
+    org.ensureOperatingSeats(company.id);
+    db.prepare(
+      `UPDATE company_position_templates SET charter = ? WHERE company_id = ? AND name = ?`,
+    ).run("负责获客、渠道与增长实验。无发布权、无付款权。", company.id, "增长运营");
+    org.ensureOperatingSeats(company.id);
+    const row = db
+      .prepare(
+        `SELECT charter FROM company_position_templates WHERE company_id = ? AND name = ?`,
+      )
+      .get(company.id, "增长运营") as { charter: string };
+    expect(row.charter).toContain("有条件发布权");
+  });
+
   it("rejects opening a seat outside the operating catalog", () => {
     const { companies, org } = openServices();
     const company = companies.create({ name: "曜石" });
@@ -312,6 +339,7 @@ describe("OrganizationService", () => {
 function openServices(): {
   companies: CompanyService;
   org: OrganizationService;
+  db: ForgeStore["db"];
 } {
   const root = mkdtempSync(join(tmpdir(), "forge-company-domain-"));
   fixtureRoots.push(root);
@@ -324,5 +352,6 @@ function openServices(): {
   return {
     companies: new CompanyService(store.db, clock),
     org: new OrganizationService(store.db, clock),
+    db: store.db,
   };
 }
