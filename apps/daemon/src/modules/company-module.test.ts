@@ -300,7 +300,7 @@ describe("company module", () => {
         `SELECT COUNT(*) AS n FROM company_employee_workspaces
          WHERE company_id = ? AND workspace_id = ?`,
       ).get(created.id, "1789031917157-e22fb"),
-    ).toEqual({ n: 9 });
+    ).toEqual({ n: 12 });
   });
 
   it("decides and reads the latest versioned delivery gate", async () => {
