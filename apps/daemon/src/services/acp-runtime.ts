@@ -16,6 +16,8 @@ export interface AcpRuntimeOptions {
   providerKey: string;
   providerLabel: string;
   acpArgsKey?: string;
+  /** MCP grants live for one turn and are only delivered at session/new. */
+  turnScoped?: boolean;
   /** Called after initialize; return false to skip authenticate. */
   shouldAuthenticate?: () => boolean;
   authenticateMethodId?: string;
@@ -332,38 +334,45 @@ async function bootstrapAcpClient(options: {
   client.onStderr((text) => {
     emitStatus(options.emit, options.sessionId, `${options.providerLabel}: ${text}`);
   });
-  await client.initialize(options.provider.clientInfo);
-  if (options.shouldAuthenticate?.() !== false && options.authenticateMethodId) {
-    try {
-      await client.authenticate(options.authenticateMethodId);
-    } catch {
-      /* auth may already be satisfied */
+  // The pool only owns the client after bootstrap succeeds.
+  try {
+    await client.initialize(options.provider.clientInfo);
+    if (options.shouldAuthenticate?.() !== false && options.authenticateMethodId) {
+      try {
+        await client.authenticate(options.authenticateMethodId);
+      } catch {
+        /* auth may already be satisfied */
+      }
     }
-  }
-  const sessionParams = options.buildSessionParams?.(options.request, options.cwd) ?? {};
-  const mcpServers = sessionParams.mcpServers;
-  if (Array.isArray(mcpServers) && mcpServers.length > 0) {
-    emitStatus(
-      options.emit,
-      options.sessionId,
-      `${options.providerLabel} MCP: ${mcpServers.length} server(s) in session/new`,
-    );
-  }
-  const acpSessionId = await client.sessionNew({
-    cwd: options.cwd,
-    model: sessionParams.model ?? options.request.runtime?.model,
-    mode: sessionParams.mode ?? options.request.runtime?.permissionMode,
-    mcpServers,
-  });
-  const mode = sessionParams.mode ?? options.request.runtime?.permissionMode;
-  if (mode) {
-    try {
-      await client.sessionSetMode(acpSessionId, mode);
-    } catch {
-      /* mode may already be set */
+    const sessionParams = options.buildSessionParams?.(options.request, options.cwd) ?? {};
+    const mcpServers = sessionParams.mcpServers;
+    const mode = sessionParams.mode ?? options.request.runtime?.permissionMode;
+    const acpSessionId = await client.sessionNew({
+      cwd: options.cwd,
+      model: sessionParams.model ?? options.request.runtime?.model,
+      mode,
+      mcpServers,
+    });
+    if (mcpServers?.length) {
+      const bridge = mcpServers.some((server) => isRecord(server) && server.name === "forge-daemon-tools");
+      emitStatus(
+        options.emit,
+        options.sessionId,
+        `${options.providerLabel} MCP: ${mcpServers.length} server(s) in session/new${bridge ? " (含 forge-daemon-tools)" : ""}`,
+      );
     }
+    if (mode) {
+      try {
+        await client.sessionSetMode(acpSessionId, mode);
+      } catch {
+        /* mode may already be set */
+      }
+    }
+    return { client, acpSessionId };
+  } catch (error) {
+    client.close();
+    throw error;
   }
-  return { client, acpSessionId };
 }
 
 async function syncWarmSessionMode(options: {
@@ -442,7 +451,7 @@ export async function prewarmAcpRuntime(
         sessionId,
         shouldAuthenticate: options.shouldAuthenticate,
         authenticateMethodId: options.authenticateMethodId,
-        buildSessionParams: options.buildSessionParams,
+        buildSessionParams: () => sessionParams,
       }),
   });
 }
@@ -496,6 +505,7 @@ async function runAcpTurn(options: AcpRuntimeOptions): Promise<RunResult> {
       model,
       mode,
       acpArgsKey,
+      turnScoped: options.turnScoped,
       create: async () => {
         emitStatus(options.emit, options.sessionId, `${options.providerLabel} ACP 初始化中…`);
         const bootstrapped = await bootstrapAcpClient({
@@ -507,7 +517,7 @@ async function runAcpTurn(options: AcpRuntimeOptions): Promise<RunResult> {
           sessionId: options.sessionId,
           shouldAuthenticate: options.shouldAuthenticate,
           authenticateMethodId: options.authenticateMethodId,
-          buildSessionParams: options.buildSessionParams,
+          buildSessionParams: () => sessionParams,
         });
         emitStatus(options.emit, options.sessionId, `${options.providerLabel} session 已创建`);
         return bootstrapped;
@@ -521,7 +531,7 @@ async function runAcpTurn(options: AcpRuntimeOptions): Promise<RunResult> {
     promptBlocks = buildAcpPromptBlocks(options.request, {
       priorHistory: reused ? undefined : options.priorHistory,
     });
-    scheduleAcpPrewarmRefill(options);
+    if (!options.turnScoped) scheduleAcpPrewarmRefill(options);
   } catch (cause) {
     await acpSessionPool.invalidate(options.providerKey, options.sessionId);
     throw cause;
@@ -622,5 +632,6 @@ async function runAcpTurn(options: AcpRuntimeOptions): Promise<RunResult> {
     throw cause;
   } finally {
     options.signal?.removeEventListener("abort", abort);
+    if (options.turnScoped) await acpSessionPool.release(options.providerKey, options.sessionId);
   }
 }

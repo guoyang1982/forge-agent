@@ -134,11 +134,15 @@ Expected: `tools/list` includes `connector_list_publish_accounts` and `connector
 
 Grants are not injected automatically in P1; you must create and refresh `FORGE_TOOL_GRANT` yourself.
 
-## Limitation (P2)
+## Automatic injection (P2+)
 
-**公司 Cursor 员工仍不能自动发帖，直到 P2 session 注入。**
+Company work-item runs that use an **external** runtime (e.g. Cursor) and pass
+`requestedDaemonTools` (from the employee capability / talent `tools` list) get a
+run-scoped grant and inject this bridge into ACP `session/new` automatically.
+Manual `mcp.json` / env wiring above remains useful for ad-hoc local probes.
 
-P1 only documents manual grant + env wiring. Automatic grant issuance and Cursor session injection for company employees are planned for P2.
+Discussion **drafts** (`mcpServers: []`) still skip MCP; only full work-item /
+workbench runs go through `run-service` injection.
 
 ## Tests
 

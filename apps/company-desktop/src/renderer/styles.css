@@ -726,8 +726,22 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 }
 .org-people:not(:has(#employeeEditor:not(.hidden))) { grid-template-columns: 1fr; }
 .org-side { position: sticky; top: 0; }
-.publish-accounts-card { margin-bottom: 16px; }
+.org-publish-banner { margin-bottom: 16px; }
+.org-publish-banner-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+}
+.org-publish-banner-row strong { font-size: 15px; }
+.publish-accounts-card { max-width: 720px; }
 .publish-accounts { display: flex; flex-direction: column; gap: 10px; }
+#publishReview {
+  width: min(600px, 92vw); padding: 22px; color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+#publishReview::backdrop { background: rgb(16 24 40 / 38%); }
+#publishReviewText {
+  max-height: 52vh; padding: 16px; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; line-height: 1.75; border-radius: 8px; background: var(--bg);
+}
 .publish-row {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line-faint);

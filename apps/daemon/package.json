@@ -35,6 +35,7 @@
     "@forge/extension-hub": "workspace:*",
     "@forge/llm": "workspace:*",
     "@forge/marketplace": "workspace:*",
+    "@forge/mcp-forge-bridge": "workspace:*",
     "@forge/memory": "workspace:*",
     "@forge/tool-network": "workspace:*",
     "@forge/tool-browser": "workspace:*",

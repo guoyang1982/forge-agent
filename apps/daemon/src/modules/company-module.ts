@@ -87,6 +87,7 @@ import { ensureCursorDraftPrewarm, generateCursorAskDraft } from "../services/cu
 import { listRuntimes } from "../services/runtime-service.js";
 import {
   LifecycleRequestError,
+  confirmPublishDraft,
   extractRunFailureReason,
   lifecycleAct,
   lifecycleAddMaterial,
@@ -103,6 +104,7 @@ import {
   lifecycleRemoveMaterial,
   lifecycleUpdate,
   syncResearchSteps,
+  syncSubmittedNotes,
   type LifecycleAction,
   type LifecycleDeps,
 } from "./company-lifecycle.js";
@@ -192,9 +194,26 @@ export function createCompanyModule(options: {
 } = {}): DaemonModule<ForgeDaemonContext> {
   listSharedProjects = options.listSharedProjects ?? defaultSharedProjects;
   listModelProfiles = options.listModelProfiles ?? defaultModelProfiles;
+  let noteSync: NodeJS.Timeout | undefined;
   return {
     id: "company",
     feature: { version: 1, enabled: true },
+    start(context) {
+      if (!context.localPublish?.lookupNote) return;
+      const check = async () => {
+        try {
+          await syncSubmittedNotes(lifecycleDeps(context, options.generateDraft));
+        } catch {
+          // The desktop may be offline; retain the submission for the next check.
+        }
+        if (noteSync) noteSync = setTimeout(check, 60_000).unref();
+      };
+      noteSync = setTimeout(check, 5_000).unref();
+    },
+    stop() {
+      clearTimeout(noteSync);
+      noteSync = undefined;
+    },
     register(router, context) {
       const register = (
         method: string,
@@ -597,6 +616,9 @@ export function createCompanyModule(options: {
         lifecycleRemoveMaterial(context, { companyId: companyIdParam(params), materialId: stringParam(params, "materialId") });
         return { removed: true };
       });
+      register(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT, (params) =>
+        confirmPublishDraft(lifecycle(), companyIdParam(params), companyWorkItemId(context, params),
+          stringParam(params, "fingerprint"), optionalStringParam(params, "verifiedUnpublishedId")));
       register(DAEMON_COMPANY_METHODS.PUBLISH_LIST_ACCOUNTS, () => {
         if (!context.localPublish) throw new Error("local publish is unavailable");
         return {
@@ -1807,6 +1829,9 @@ async function requestRun(
     displayName: employee?.displayName,
     capability,
   });
+  const requestedDaemonTools = (capability.tools ?? []).filter(
+    (name): name is string => typeof name === "string" && name.trim().length > 0,
+  );
   const spec = runRequestToRunSpec(
     {
       cwd: workspace.rootPath,
@@ -1821,6 +1846,7 @@ async function requestRun(
       ...(capability.modelProfileId
         ? { runtime: employeeRunRuntime(capability.modelProfileId) }
         : {}),
+      ...(requestedDaemonTools.length ? { requestedDaemonTools } : {}),
     },
     { runId: () => randomUUID(), correlationId: () => randomUUID() },
   );
@@ -3689,6 +3715,10 @@ async function addWorkComment(
   const authorIsEmployee = tree.employees.some((entry) => entry.id === authorId);
   const comments = commentService(context);
   const rawBody = stringParam(params, "body");
+  // Plain comments (including old clients) cannot authorize an external post.
+  if (!authorIsEmployee && /^确认发布[。！!]*$/.test(rawBody.trim())) {
+    throw new LifecycleRequestError("没有可直接发布的已核对稿件。请刷新，核对待审账号和正文后点击「确认发布」。仅留言不会发布。");
+  }
   const waitingDoc = !authorIsEmployee ? currentWaitingOutput(context, item.id) : null;
   const waitingBody = waitingDoc?.output?.bodyMd || "";
   const styleWaiting = Boolean(waitingDoc && waitingForStyleChoice(waitingBody));

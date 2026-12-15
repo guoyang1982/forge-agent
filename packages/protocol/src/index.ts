@@ -151,6 +151,12 @@ export interface RunRequest {
    * `personaPrompt` is empty the daemon emits a failed `persona_active` event.
    */
   personaExpected?: boolean;
+  /**
+   * Daemon extension tool names to expose to external runtimes (Cursor/Codex/…)
+   * via the grant-scoped `forge-daemon-tools` MCP bridge. Intersected with the
+   * extension catalog when creating a grant; empty/omitted → no bridge inject.
+   */
+  requestedDaemonTools?: string[];
   files?: string[];
   attachments?: RunAttachment[];
 }
@@ -1626,7 +1632,7 @@ export const DEFAULT_CONFIG: ForgeConfig = {
 };
 
 /** Bump when daemon/workspace path logic changes; desktop restarts stale daemons. */
-export const FORGE_DAEMON_BUILD = "2026-07-16-shared-projects-v1";
+export const FORGE_DAEMON_BUILD = "2026-12-15-publish-receipt-v4";
 
 export const DAEMON_METHODS = {
   PING: "ping",

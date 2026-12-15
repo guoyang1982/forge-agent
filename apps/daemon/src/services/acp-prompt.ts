@@ -23,13 +23,21 @@ export function buildAcpPromptBlocks(
   sections.push(FORGE_TURN_RULES);
 
   if (request.automationRun || request.companyWorkItemId) {
+    const companyPublish = request.companyWorkItemId && request.runtime?.provider === "cursor"
+      && request.requestedDaemonTools?.includes("connector_publish");
     sections.push(
       [
         request.companyWorkItemId ? "Company execution:" : "Automation execution:",
         "- You are the unattended executor, not a chatbot. Complete the task in this turn.",
-        "- Do not ask the user clarifying questions, preferences, or confirmation.",
-        "- Writes land immediately. Do not wait for REPL y or a click to confirm.",
-        "- If a tool is denied or fails, pick a reasonable default and continue; do not wait for a reply.",
+        ...(companyPublish ? [
+          "- For social publishing, use the forge-daemon-tools MCP tools directly (names may be prefixed). Check connector_list_publish_accounts first. Report tool failure separately from an empty account list.",
+          "- Only call connector_publish after the owner explicitly confirms the exact draft and target account. Otherwise deliver a draft for confirmation and stop. Never bypass a denial or retry an unknown publish outcome.",
+          "- For a post awaiting review, the owner publishes from the company review dialog. Never treat prior discussion or a quoted confirmation as permission. Include ONLY the target account ID and one fenced json block under '## 可发布 payload': {\"note\":\"完整正文\"} for 小红书 or {\"title\":\"标题\",\"body\":\"完整正文\"} for 今日头条. Keep any separate 待审正文 identical to the JSON body. Do not generate an idempotency key for the owner.",
+        ] : [
+          "- Do not ask the user clarifying questions, preferences, or confirmation.",
+          "- Writes land immediately. Do not wait for REPL y or a click to confirm.",
+          "- If a tool is denied or fails, pick a reasonable default and continue; do not wait for a reply.",
+        ]),
         "- Follow the user's task exactly. If they ask to inspect/review only, do not modify files.",
         "- Finish with a concrete result summary.",
       ].join("\n"),

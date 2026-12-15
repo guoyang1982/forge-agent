@@ -4,6 +4,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentProfileStore } from "@forge/agent-profile";
 import { CompanyService, FlowService, LifecycleStore, OrganizationService, WorkGates, WorkService, acceptBrief } from "@forge/company-domain";
+import {
+  ConnectorGateway, InMemoryCredentialProvider, MockConnectorAdapter, SocialPublishService,
+  XIAOHONGSHU_BROWSER_ACCOUNT, TOUTIAO_BROWSER_ACCOUNT, connectPublishAccount, listPublishAccounts, markAccountNeedsAuth,
+} from "@forge/connectors";
+import { ApprovalService, PolicyEngine } from "@forge/policy";
 import { ArtifactService } from "@forge/evidence";
 import { ExecutionStore } from "@forge/execution";
 import { DAEMON_COMPANY_METHODS } from "@forge/protocol";
@@ -21,6 +26,8 @@ import {
   handoffForCurrentStep,
   reviewVerdict,
   employeeLoopSchedule,
+  syncSubmittedNotes,
+  type LifecycleDeps,
   workPanelStage,
 } from "./company-lifecycle.js";
 import { createCompanyModule } from "./company-module.js";
@@ -109,8 +116,255 @@ function fixture() {
     }
     throw new Error("lifecycle did not settle");
   };
-  return { store, company, created, project, qiaomai, linchuan, shenqing, call, detail, settle, prompts };
+  return { store, company, created, project, qiaomai, linchuan, shenqing, call, detail, settle, prompts, context };
 }
+
+describe("company publish confirmation", () => {
+  const text = "一人公司，AI 协作\n\n#Forge #数字员工";
+  const report = `账号：xiaohongshu-browser-account\n#\n# 待审正文\n\n${text}\n\n#\n# 可发布 payload\n\n\`\`\`json\n${JSON.stringify({ note: text })}\n\`\`\`\n请回复确认发布`;
+  const url = "https://www.xiaohongshu.com/explore/abc123";
+  async function setup(account: typeof XIAOHONGSHU_BROWSER_ACCOUNT | typeof TOUTIAO_BROWSER_ACCOUNT = XIAOHONGSHU_BROWSER_ACCOUNT) {
+    const f = fixture();
+    const companyId = f.created.id;
+    const employeeId = f.qiaomai.id;
+    f.company.org.bindCapability({
+      companyId, employeeId, talentTemplateId: "marketing-growth-hacker", talentRole: "增长运营",
+      skills: ["publishing-social-post"], tools: ["connector_publish", "connector_list_publish_accounts"],
+    });
+    const { workItemId } = await f.call(DAEMON_COMPANY_METHODS.WORK_ITEMS_ASSIGN, {
+      projectId: f.project.id, employeeId, title: `写${account.connectorName}稿件，审核后发布`, actorId: "ceo",
+    }) as { workItemId: string };
+    const { db } = f.store;
+    db.prepare("UPDATE company_work_items SET state='waiting_approval' WHERE id=?").run(workItemId);
+    const outputs = new LifecycleStore(db, f.context.executionClock);
+    outputs.addOutput({
+      companyId, workItemId, stepId: "do", stepSeq: 1, status: "waiting",
+      title: "处理结果", sourceKind: "run", createdBy: employeeId,
+      bodyMd: account === XIAOHONGSHU_BROWSER_ACCOUNT ? report
+        : `${account.accountId}\n\`\`\`json\n${JSON.stringify({ title: "今日协作", body: text })}\n\`\`\``,
+    });
+    const subject = { kind: "human", id: "local" };
+    db.prepare(`INSERT INTO core_policy_versions (id,name,version,rules_json,is_active,created_at)
+      VALUES ('review-policy','default',1,'{"rules":[]}',1,?)`).run(new Date().toISOString());
+    connectPublishAccount(db, { ...account, subject });
+    const adapter = new MockConnectorAdapter();
+    const sent: unknown[] = [];
+    adapter.executeImpl = async (input) => {
+      sent.push(input.payload);
+      return { ok: true, url, externalId: url };
+    };
+    const credentials = new InMemoryCredentialProvider();
+    credentials.put(account.credentialRef, "fixture-credential");
+    const approvals = new ApprovalService(db);
+    const service = new SocialPublishService(db, new ConnectorGateway({
+      db, credentials, approvals, adapters: new Map([[account.adapterKind, adapter]]),
+      policy: { authorize: (input) => PolicyEngine.fromDatabase(db).authorize(input) },
+    }), approvals);
+    Object.assign(f.context, {
+      localPublish: { listAccounts: () => listPublishAccounts(db, subject) },
+      extensionTools: { publish: { db, service, subject } },
+    });
+    const review = (await f.detail(workItemId)).publishReview;
+    expect(review).toMatchObject({ connected: true, platform: account.connectorName, text, version: 1 });
+    const confirm = (fingerprint = review.fingerprint, verifiedUnpublishedId?: string) => f.call(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT, {
+      workItemId, fingerprint, verifiedUnpublishedId, payload: { note: "不应发送客户端正文" },
+    });
+    const reconnect = async () => {
+      // Production requires a strictly later binding than the failed action.
+      // In-memory adapter execution and reconnection can share one clock tick.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      connectPublishAccount(db, { ...account, subject });
+      return (await f.detail(workItemId)).publishReview?.fingerprint;
+    };
+    const sync = (lookupNote: NonNullable<ForgeDaemonContext["localPublish"]>["lookupNote"]) => {
+      Object.assign((f.context as unknown as ForgeDaemonContext).localPublish!, { lookupNote });
+      return syncSubmittedNotes({
+        context: f.context, accessDenied: () => null, applyFlowMove: async () => {},
+      } as unknown as LifecycleDeps);
+    };
+    return { ...f, db, workItemId, adapter, sent, confirm, outputs, review, reconnect, sync };
+  }
+
+  it("only sends the reviewed post, stores the link and completes once on receipt", async () => {
+    const f = await setup();
+    await expect(f.call(DAEMON_COMPANY_METHODS.COMMENTS_ADD, {
+      workItemId: f.workItemId, authorId: "ceo", body: "确认发布",
+    })).rejects.toThrow("仅留言不会发布");
+    expect(f.adapter.executeCalls).toBe(0);
+    const first = f.confirm();
+    await expect(f.confirm()).rejects.toThrow("正在发布");
+    await expect(first).resolves.toMatchObject({ published: true, passed: true, url });
+    expect(f.sent).toEqual([{ note: text }]);
+    expect(await f.detail(f.workItemId)).toMatchObject({ status: "done", publishReview: null });
+    const comments = await f.call(DAEMON_COMPANY_METHODS.COMMENTS_LIST, { workItemId: f.workItemId });
+    expect(JSON.stringify(comments)).toContain(url);
+    await expect(f.confirm()).rejects.toThrow();
+    expect(f.adapter.executeCalls).toBe(1);
+  });
+
+  it("rejects a different company, a stale preview after inline editing, and a disconnected account", async () => {
+    const f = await setup();
+    await expect(f.call(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT, {
+      companyId: "other", workItemId: f.workItemId, fingerprint: f.review.fingerprint,
+    })).rejects.toThrow("work item not found");
+    f.outputs.reviseWaitingOutput(f.workItemId, "do", report.replaceAll("Forge", "Forge2"));
+    await expect(f.confirm()).rejects.toThrow("已变更");
+    markAccountNeedsAuth(f.db, XIAOHONGSHU_BROWSER_ACCOUNT.accountId);
+    const review = (await f.detail(f.workItemId)).publishReview;
+    await expect(f.call(DAEMON_COMPANY_METHODS.PUBLISH_CONFIRM_DRAFT, {
+      workItemId: f.workItemId, fingerprint: review.fingerprint,
+    })).rejects.toThrow("请先连接");
+    expect(f.adapter.executeCalls).toBe(0);
+  });
+
+  it("keeps the draft waiting on an unknown outcome, even after a repeated confirmation", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => { throw new Error("lost response"); };
+    await expect(f.confirm()).resolves.toMatchObject({ published: false, passed: false });
+    await expect(f.confirm()).resolves.toMatchObject({ published: false, passed: false });
+    await expect(f.confirm(await f.reconnect())).resolves.toMatchObject({ published: false, passed: false });
+    expect(f.adapter.executeCalls).toBe(1);
+    expect((await f.detail(f.workItemId)).status).toBe("wait_you");
+  });
+
+  it("allows a fresh confirmation after a pre-submit login failure, never replaying an uncertain retry", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => {
+      markAccountNeedsAuth(f.db, XIAOHONGSHU_BROWSER_ACCOUNT.accountId);
+      return { ok: false, error: "创作者登录已失效" };
+    };
+    await expect(f.confirm()).resolves.toMatchObject({ published: false, passed: false });
+    expect((await f.detail(f.workItemId)).publishReview.connected).toBe(false);
+    const refreshed = await f.reconnect();
+    await expect(f.confirm()).rejects.toThrow("已变更");
+    expect(f.adapter.executeCalls).toBe(1);
+    f.adapter.executeImpl = async () => { throw new Error("no response after submit"); };
+    await expect(f.confirm(refreshed)).resolves.toMatchObject({ published: false, passed: false });
+    expect(f.adapter.executeCalls).toBe(2);
+    await f.confirm(await f.reconnect());
+    expect(f.adapter.executeCalls).toBe(2);
+  });
+
+  it("binds a manual not-published check to exactly the last failed editor attempt", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => ({
+      ok: false, error: "正文已经写进编辑框，发布没有离开这一页，笔记还停在草稿里。",
+    });
+    await f.confirm();
+    const { verifyPreviousId } = (await f.detail(f.workItemId)).publishReview;
+    expect(verifyPreviousId).toBeTruthy();
+    await expect(f.confirm()).rejects.toThrow("核实");
+    await expect(f.confirm(undefined, "other")).rejects.toThrow("核实");
+    expect(f.adapter.executeCalls).toBe(1);
+    f.adapter.executeImpl = async () => ({ ok: false, error: "已点击发布，但页面仍停在编辑器，未收到发布回执" });
+    await f.confirm(undefined, verifyPreviousId);
+    await expect(f.confirm(undefined, verifyPreviousId)).rejects.toThrow("核实");
+    const latest = (await f.detail(f.workItemId)).publishReview;
+    expect(latest.verifyPreviousId).not.toEqual(verifyPreviousId);
+    f.adapter.executeImpl = async () => ({ ok: true, url });
+    await expect(f.confirm(undefined, latest.verifyPreviousId)).resolves.toMatchObject({ published: true, passed: true });
+    expect(f.adapter.executeCalls).toBe(3);
+  });
+
+  it("requires verification before retrying a Toutiao submission without a receipt", async () => {
+    const f = await setup(TOUTIAO_BROWSER_ACCOUNT);
+    f.adapter.executeImpl = async () => ({ ok: false, error: "发布后没有确认成功" });
+    await f.confirm();
+    const { verifyPreviousId } = (await f.detail(f.workItemId)).publishReview;
+    expect(verifyPreviousId).toBeTruthy();
+    await expect(f.confirm()).rejects.toThrow("今日头条");
+    await expect(f.confirm(undefined, "other")).rejects.toThrow("核实");
+    expect(f.adapter.executeCalls).toBe(1);
+    const article = "https://www.toutiao.com/article/1234";
+    f.adapter.executeImpl = async (input) => {
+      f.sent.push(input.payload);
+      return { ok: true, url: article };
+    };
+    await expect(f.confirm(undefined, verifyPreviousId)).resolves.toMatchObject({ published: true, passed: true, url: article });
+    expect(f.sent).toEqual([{ title: "今日协作", body: text }]);
+  });
+
+  it("allows a new confirmation when the button was definitively not clicked", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => ({ ok: false, error: "没有找到唯一可用的发布按钮，本次未提交" });
+    await f.confirm();
+    expect((await f.detail(f.workItemId)).publishReview.verifyPreviousId).toBeUndefined();
+    f.adapter.executeImpl = async () => ({ ok: true, url });
+    await expect(f.confirm()).resolves.toMatchObject({ published: true, passed: true });
+    expect(f.adapter.executeCalls).toBe(2);
+  });
+
+  it("can finish the unchanged original draft once after login is restored", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => {
+      markAccountNeedsAuth(f.db, XIAOHONGSHU_BROWSER_ACCOUNT.accountId);
+      return { ok: false, error: "创作者登录已失效" };
+    };
+    await f.confirm();
+    f.adapter.executeImpl = async () => ({ ok: true, url, externalId: url });
+    await expect(f.confirm(await f.reconnect())).resolves.toMatchObject({ published: true, passed: true, url });
+    expect(f.adapter.executeCalls).toBe(2);
+  });
+
+  it.each([false, true])("tracks submitted → reviewing → public without ever resending (legacy=%s)", async (legacy) => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => legacy
+      ? { ok: false, error: "笔记已经发布，但页面上没有笔记链接。" }
+      : { ok: true, summary: "submitted" };
+    const response = await f.confirm();
+    if (!legacy) expect(response).toMatchObject({ submitted: true, published: false, passed: false });
+    expect(await f.detail(f.workItemId)).toMatchObject({ status: "submitted", publishReview: null });
+    await expect(f.confirm()).rejects.toThrow("请勿重复发布");
+    await f.sync(async () => null);
+    await f.sync(async (query) => {
+      expect(query.title).toBe(text);
+      return { status: "reviewing" };
+    });
+    expect(await f.detail(f.workItemId)).toMatchObject({ status: "reviewing", publishReview: null });
+    await f.sync(async () => ({ status: "published", url: "https://creator.xiaohongshu.com/new/note-manager" }));
+    expect((await f.detail(f.workItemId)).status).toBe("published");
+    await f.sync(async () => ({ status: "published", url }));
+    expect((await f.detail(f.workItemId)).status).toBe("done");
+    await f.sync(async () => { throw new Error("must stop after completion"); });
+    expect(f.adapter.executeCalls).toBe(1);
+    const comments = await f.call(DAEMON_COMPANY_METHODS.COMMENTS_LIST, { workItemId: f.workItemId });
+    expect(JSON.stringify(comments)).toContain(url);
+  });
+
+  it("does not auto-complete a changed draft or a reconnected account from an old submission", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => ({ ok: true, summary: "submitted" });
+    await f.confirm();
+    await f.sync(async () => {
+      f.outputs.reviseWaitingOutput(f.workItemId, "do", report.replaceAll("Forge", "Forge2"));
+      return { status: "published", url };
+    });
+    expect((await f.detail(f.workItemId)).status).toBe("wait_you");
+    const other = await setup();
+    other.adapter.executeImpl = async () => ({ ok: true, summary: "submitted" });
+    await other.confirm();
+    await other.reconnect();
+    await other.sync(async () => { throw new Error("changed account must not be queried"); });
+    expect((await other.detail(other.workItemId)).status).toBe("submitted");
+  });
+
+  it("does not complete from a creator console URL or accept a different draft during publish", async () => {
+    const f = await setup();
+    f.adapter.executeImpl = async () => ({
+      ok: true, url: "https://creator.xiaohongshu.com/publish/publish?published=true",
+    });
+    await expect(f.confirm()).resolves.toMatchObject({ published: false, passed: false });
+    expect((await f.detail(f.workItemId)).status).toBe("submitted");
+
+    const changed = await setup();
+    changed.adapter.executeImpl = async () => {
+      changed.outputs.reviseWaitingOutput(changed.workItemId, "do", report.replaceAll("Forge", "Forge2"));
+      return { ok: true, url };
+    };
+    await expect(changed.confirm()).resolves.toMatchObject({ published: true, passed: false, url });
+    expect((await changed.detail(changed.workItemId)).status).toBe("wait_you");
+  });
+});
 
 describe("company lifecycle", () => {
   it("creates the staffed lifecycle flow and binds projects on first board read", async () => {
@@ -620,6 +874,7 @@ describe("lifecycle helpers", () => {
     expect(workPanelStage({ status: "wait_you", stepRole: "decision" })).toBe("plan");
     expect(workPanelStage({ status: "running", stepRole: "research" })).toBe("doing");
     expect(workPanelStage({ status: "queued", stepRole: "build" })).toBe("todo");
+    expect(workPanelStage({ status: "queued", stepRole: "custom", loop: true })).toBe("doing");
     expect(workPanelStage({ status: "running", stepRole: "build" })).toBe("doing");
     expect(workPanelStage({ status: "wait_you", stepRole: "spec" })).toBe("review");
     expect(workPanelStage({ status: "running", stepRole: "review" })).toBe("review");

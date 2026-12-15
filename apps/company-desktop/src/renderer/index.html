@@ -24,6 +24,7 @@
           <button class="nav" data-nav="projects" type="button"><span>项目</span><small id="navProjectCount"></small></button>
           <span class="nav-group">公司设置</span>
           <button class="nav" data-nav="organization" type="button"><span>组织</span><small id="navPeopleCount"></small></button>
+          <button class="nav" data-nav="publishAccounts" type="button"><span>发布账号</span><small id="navPublishHint"></small></button>
           <button class="nav" data-nav="flows" type="button"><span>流程设置</span><small></small></button>
         </div>
         <div class="rail-foot" id="railFlow"></div>
@@ -152,6 +153,17 @@
             <p class="muted small" id="orgSummary"></p>
           </div>
 
+          <section class="card org-publish-banner" id="orgPublishBanner">
+            <div class="org-publish-banner-row">
+              <div>
+                <strong>发布账号</strong>
+                <p class="muted small" id="orgPublishSummary">正在读取连接状态…</p>
+                <p class="muted small">公司级对外渠道，主要由运营使用；与 Forge 工作台连接器共用登录态。</p>
+              </div>
+              <button type="button" class="btn" data-nav="publishAccounts">管理发布账号</button>
+            </div>
+          </section>
+
           <div class="org-panel" data-org-panel="people">
             <form id="workAssignForm" class="work-assign hidden">
               <h2 id="workAssignTitle">安排一件事</h2>
@@ -219,11 +231,6 @@
           </div>
 
           <div class="org-panel hidden" data-org-panel="staffing">
-            <section class="card publish-accounts-card" id="publishAccountsCard">
-              <h2>发布账号</h2>
-              <p class="muted small">登录小红书或今日头条创作者账号后，运营才能经连接器发布。与 Forge 工作台连接器共用同一登录态。讨论区提示「去连接账号」时请在这里登录。</p>
-              <div id="publishAccounts" class="publish-accounts"></div>
-            </section>
             <div class="org-staffing">
               <section class="card">
                 <h2>入职</h2>
@@ -303,6 +310,14 @@
           <div class="project-grid" id="projectList"></div>
         </section>
 
+        <section class="page hidden" data-page="publishAccounts">
+          <section class="card publish-accounts-card" id="publishAccountsCard">
+            <h2>发布账号</h2>
+            <p class="muted small">登录小红书或今日头条创作者账号后，运营才能经连接器发布。账号属于公司级配置，与岗位无关；与 Forge 工作台连接器共用同一登录态。</p>
+            <div id="publishAccounts" class="publish-accounts"></div>
+          </section>
+        </section>
+
         <section class="page hidden" data-page="flows">
           <div class="flows-layout">
             <aside class="card flow-library" aria-label="流程列表">
@@ -359,6 +374,22 @@
         </div>
       </form>
     </div>
+    <dialog id="publishReview" aria-labelledby="publishReviewTitle">
+      <form method="dialog">
+        <h2 id="publishReviewTitle">确认对外发布</h2>
+        <p id="publishReviewTarget" class="muted"></p>
+        <div id="publishReviewText" tabindex="0"></div>
+        <p class="hint">仅发布上方内容。取得平台链接后，任务将自动完成。</p>
+        <div id="publishVerifyPrevious" hidden>
+          <p>上次提交没有收到回执。若已发布或正在审核，请勿重复提交。</p>
+          <label><input type="checkbox" id="publishVerified"><span id="publishVerifyLabel"></span></label>
+        </div>
+        <div class="item-edit-actions">
+          <button type="submit" class="btn" value="cancel" formnovalidate autofocus>暂不发布</button>
+          <button type="submit" class="btn primary" value="publish" id="publishReviewSubmit">确认发布</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     <script src="./markdown-preview.bundle.js?v=lifecycle-1"></script>
     <script src="./app.js?v=lifecycle-70"></script>

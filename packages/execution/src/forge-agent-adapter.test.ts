@@ -38,6 +38,21 @@ describe("forge agent adapter", () => {
     });
   });
 
+  it("forwards requestedDaemonTools into the durable step", () => {
+    expect(
+      forgeAgentRunInput({
+        cwd: "/repo",
+        message: "publish",
+        requestedDaemonTools: ["connector_publish", "connector_list_publish_accounts"],
+      }),
+    ).toMatchObject({
+      requestedDaemonTools: [
+        "connector_publish",
+        "connector_list_publish_accounts",
+      ],
+    });
+  });
+
   it("auto-applies company runs even when the stored step omitted autoApply", async () => {
     const run = vi.fn<ForgeAgentRunFn>().mockResolvedValue({
       sessionId: "session-unattended",
@@ -59,6 +74,24 @@ describe("forge agent adapter", () => {
       undefined,
     );
   });
+
+  it.each([undefined, "different", "work_1"])(
+    "only delivers employee tools for a matching company run (%s)",
+    async (workItem) => {
+      const run = vi.fn<ForgeAgentRunFn>().mockResolvedValue({ sessionId: "s", finalText: "" });
+      const executor = new ForgeAgentStepExecutor({
+        run,
+        unattendedFromRun: () => workItem ? { companyWorkItemId: workItem } : undefined,
+      });
+      const tools = ["connector_list_publish_accounts", "connector_publish"];
+      await executor.execute({
+        ...stepInput(),
+        input: { cwd: "/repo", message: "列账号", companyWorkItemId: "work_1", requestedDaemonTools: tools },
+      }, new AbortController().signal);
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][0].requestedDaemonTools).toEqual(workItem === "work_1" ? tools : undefined);
+    },
+  );
 
   it("stores finalText as an output artifact reference", async () => {
     const adapter = new ForgeAgentStepExecutor({

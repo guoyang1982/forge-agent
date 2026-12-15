@@ -1,26 +1,28 @@
-import type { SubjectRef } from "@forge/protocol";
+import { BROWSER_PUBLISH_EDITORS, type SubjectRef } from "@forge/protocol";
 import type { Database } from "@forge/store";
 import type { InMemoryCredentialProvider } from "../credentials.js";
 import type {
   AdapterResult,
   ApprovedConnectorAction,
   ConnectorActionInput,
-  ConnectorActionRecord,
   ConnectorAdapter,
   ConnectorProposalPreview,
   ResolvedCredential,
 } from "../types.js";
 import { connectPublishAccount } from "./accounts.js";
+import { BrowserPublisher, NO_RECEIPT, NO_SUBMIT, type BrowserPublishPage, type BrowserPublishSession } from "./browser-publish.js";
+
+const editor = BROWSER_PUBLISH_EDITORS.xiaohongshu;
 
 export const XIAOHONGSHU_BROWSER_ACCOUNT = {
   connectorId: "xiaohongshu-browser",
-  connectorName: "小红书",
+  connectorName: editor.name,
   adapterKind: "xiaohongshu-browser",
   accountId: "xiaohongshu-browser-account",
   accountName: "创作者账号",
   credentialRef: "cred://xiaohongshu-browser",
   loginUrl: "https://creator.xiaohongshu.com/new/home",
-  publishUrl: "https://creator.xiaohongshu.com/publish/publish",
+  publishUrl: editor.publishUrl,
 } as const;
 
 const SESSION_MARKER = "browser-session";
@@ -28,30 +30,6 @@ const IMAGE_STEP_ATTEMPTS = 90;
 const IMAGE_RETRY_IDLE = 8;
 const IMAGE_STEP_STUCK = "文字已经写进配图框，但生成图片没有进入下一步。这是配图页面没有往下走，不必改正文。";
 const XIAOHONGSHU_IMAGE_NOTE_MAX = 500;
-
-export interface BrowserPublishPage {
-  tabId: string;
-  url: string;
-  title: string;
-  text?: string;
-  elements: Array<{ ref: string; role?: string; name?: string; href?: string }>;
-}
-
-export interface BrowserPublishTab {
-  tabId: string;
-  url: string;
-  title: string;
-}
-
-export interface BrowserPublishSession {
-  listTabs(): Promise<BrowserPublishTab[]>;
-  open(url: string): Promise<BrowserPublishPage>;
-  navigate(tabId: string, url: string): Promise<BrowserPublishPage>;
-  snapshot(tabId: string): Promise<BrowserPublishPage>;
-  type(tabId: string, ref: string, text: string): Promise<void>;
-  click(tabId: string, ref: string): Promise<void>;
-  clickText(tabId: string, text: string): Promise<void>;
-}
 
 export function xiaohongshuLoginState(page: Pick<BrowserPublishPage, "url" | "title" | "text">):
   | "logged_in"
@@ -87,14 +65,9 @@ export function xiaohongshuPublishText(payload: Record<string, unknown>): string
   return text;
 }
 
-export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
+export class XiaohongshuBrowserAdapter extends BrowserPublisher implements ConnectorAdapter {
   readonly kind = XIAOHONGSHU_BROWSER_ACCOUNT.adapterKind;
-
-  constructor(
-    private readonly browser: BrowserPublishSession,
-    private readonly markNeedsAuth: (accountId: string) => void,
-    private readonly waitMs = 400,
-  ) {}
+  protected readonly site = { ...editor, loginState: xiaohongshuLoginState, ready: publishSurfaceReady };
 
   async propose(input: ConnectorActionInput): Promise<ConnectorProposalPreview> {
     return { action: input.action, summary: "xiaohongshu browser publish", risk: "low" };
@@ -107,45 +80,11 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
     const text = xiaohongshuPublishText(input.payload);
     if (typeof text !== "string") return text;
     try {
-      let page = await this.openPublishPage();
-      const state = xiaohongshuLoginState(page);
-      if (state !== "logged_in") {
-        if (state === "logged_out") this.markNeedsAuth(input.connectorAccountId);
-        return {
-          ok: false,
-          error: state === "logged_out" ? "创作者登录已失效" : "无法确认创作者页面已登录",
-        };
-      }
-      const seenResults = new Set<string>();
-      rememberPublishResult(page, seenResults);
-      const sawSuccess = publishSucceeded(page);
-      page = await this.ensureTextComposer(page);
-      const filled = await this.fillNoteCards(page, text);
-      if ("ok" in filled) return filled;
-      page = await this.finishPublish(filled, seenResults, sawSuccess);
-      const limited = noteLimitOnPage(page);
-      if (limited) return { ok: false, error: limited };
-      const url = freshPublishResult(page, seenResults);
-      if (!url) {
-        const stillComposing = (page.text ?? "").includes("生成图片");
-        return {
-          ok: false,
-          error: stillComposing
-            ? IMAGE_STEP_STUCK
-            : publishSucceeded(page) && !sawSuccess
-              ? "笔记已经发布，但页面上没有笔记链接。"
-              : editorStillOpen(page)
-                ? "正文已经写进编辑框，发布没有离开这一页，笔记还停在草稿里。"
-                : seenResults.size > 0
-                  ? "页面还停在上一篇的发布结果，这次没有点出新的笔记。"
-                  : "发布后没有返回笔记链接",
-        };
-      }
-      return { ok: true, externalId: url, url, summary: "published" };
+      return await this.withPublishWindow(input.connectorAccountId, (page) => this.publishNote(page, text));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("Browser element not found: 发布")) {
-        return { ok: false, error: "发布页上还没有可点击的发布按钮" };
+      if (/^Browser element not found: (?:立即)?发布$/.test(message)) {
+        return { ok: false, error: NO_SUBMIT };
       }
       if (message.includes("再写一张")) {
         return { ok: false, error: "后面的文字还要再写一张，页面上这个按钮不可用。" };
@@ -154,12 +93,24 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
     }
   }
 
-  private async openPublishPage(): Promise<BrowserPublishPage> {
-    const existing = await findLoggedInCreatorPage(this.browser);
-    const opened = existing
-      ? await this.browser.navigate(existing.tabId, XIAOHONGSHU_BROWSER_ACCOUNT.publishUrl)
-      : await this.browser.open(XIAOHONGSHU_BROWSER_ACCOUNT.publishUrl);
-    return this.poll(opened.tabId, publishSurfaceReady, 15);
+  private async publishNote(page: BrowserPublishPage, text: string): Promise<AdapterResult> {
+    const seenResults = new Set<string>();
+    rememberPublishResult(page, seenResults);
+    const sawSuccess = publishSucceeded(page);
+    const filled = await this.fillNoteCards(await this.ensureTextComposer(page), text);
+    if ("ok" in filled) return filled;
+    page = await this.finishPublish(filled, seenResults, sawSuccess);
+    const limited = noteLimitOnPage(page);
+    if (limited) return { ok: false, error: limited };
+    const url = freshPublishResult(page, seenResults);
+    if (url && url !== creatorPublishedUrl(page)) return { ok: true, externalId: url, url, summary: "published" };
+    if (url || (publishSucceeded(page) && !sawSuccess)) {
+      // The creator console confirms acceptance before moderation assigns a public URL.
+      return { ok: true, summary: "submitted" };
+    }
+    if (page.text?.includes("生成图片")) return { ok: false, error: IMAGE_STEP_STUCK };
+    if (editorStillOpen(page)) return { ok: false, error: NO_RECEIPT };
+    return { ok: false, error: seenResults.size ? "页面还停在上一篇的发布结果，这次没有点出新的笔记。" : "发布后没有返回笔记链接" };
   }
 
   private async ensureTextComposer(page: BrowserPublishPage): Promise<BrowserPublishPage> {
@@ -236,12 +187,12 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
       await this.browser.clickText(page.tabId, "下一步");
       page = await this.poll(
         page.tabId,
-        (next) => Boolean(publishButton(next)) || Boolean(publishResultUrl(next)) || (next.text ?? "").includes("暂存离开"),
+        (next) => editorStillOpen(next) || Boolean(publishResultUrl(next)),
       );
     }
     if ((page.text ?? "").includes("我知道了")) {
       await this.browser.clickText(page.tabId, "我知道了");
-      page = await this.browser.snapshot(page.tabId);
+      page = await this.snapshot(page.tabId);
     }
     return this.submitPublish(page, seenResults, sawSuccess);
   }
@@ -252,35 +203,40 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
     sawSuccess: boolean,
   ): Promise<BrowserPublishPage> {
     const settled = (next: BrowserPublishPage) => publishSettled(next, seenResults, sawSuccess);
-    if (freshPublishResult(page, seenResults)) return page;
+    if (settled(page) || !editorStillOpen(page) || (page.text ?? "").includes("生成图片")) return page;
+    if (publishButton(page)?.disabled) {
+      page = await this.poll(page.tabId, (next) => !publishButton(next)?.disabled || settled(next));
+      if (settled(page)) return page;
+      if (!editorStillOpen(page) || publishButton(page)?.disabled) throw new Error(NO_SUBMIT);
+    }
+    if (/发布中|正在发布/.test(page.text ?? "")) throw new Error("页面显示正在发布，已停止操作，请核对平台记录");
+    if (xiaohongshuLoginState(page) !== "logged_in") {
+      throw new Error("无法确认小红书创作页，未提交");
+    }
     const button = publishButton(page);
-    if (button) {
-      await this.browser.click(page.tabId, button.ref);
-      page = await this.poll(page.tabId, settled, 45);
-    }
-    if (!settled(page) && editorStillOpen(page) && !/发布中|正在发布/.test(page.text ?? "")) {
-      await this.browser.clickText(page.tabId, "发布");
-      page = await this.poll(page.tabId, settled, 45);
-    }
-    if ((page.text ?? "").includes("确认发布") && !freshPublishResult(page, seenResults)) {
+    // The fixed footer may be in a shadow tree absent from the page snapshot.
+    // Use a single native click, not a DOM click followed by a second submit.
+    const label = button?.name?.replace(/\s/g, "") ?? "发布";
+    await this.browser.clickText(page.tabId, label);
+    page = await this.poll(page.tabId, (next) => settled(next) || hasPublishConfirmation(next), 45);
+    if (!settled(page) && hasPublishConfirmation(page) && xiaohongshuLoginState(page) === "logged_in") {
       await this.browser.clickText(page.tabId, "确认发布");
-      page = await this.poll(page.tabId, settled, 20);
+      page = await this.poll(page.tabId, settled, 45);
     }
-    if (publishSucceeded(page) && !sawSuccess && !noteUrl(page)) {
+    if (((publishSucceeded(page) && !sawSuccess) || (creatorPublishedUrl(page) && freshPublishResult(page, seenResults)))
+      && !noteUrl(page) && (page.text ?? "").includes("查看笔记")) {
       try {
         await this.browser.clickText(page.tabId, "查看笔记");
-        page = await this.poll(page.tabId, (next) => Boolean(noteUrl(next)), 15);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (!message.includes("Browser element not found: 查看笔记")) throw error;
-      }
+        const detail = await this.poll(page.tabId, (next) => Boolean(noteUrl(next)), 15);
+        if (noteUrl(detail)) page = detail;
+      } catch { /* A missing detail link cannot undo a confirmed submission. */ }
     }
     return page;
   }
 
   private async advanceImageStep(page: BrowserPublishPage): Promise<BrowserPublishPage> {
     await this.browser.clickText(page.tabId, "生成图片");
-    let current = await this.browser.snapshot(page.tabId);
+    let current = await this.snapshot(page.tabId);
     if (noteLimitOnPage(current)) return current;
     let idle = 0;
     let clicks = 1;
@@ -291,7 +247,7 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
       if (!coverClicked && cover) {
         coverClicked = true;
         await this.browser.click(current.tabId, cover.ref);
-        current = await this.browser.snapshot(current.tabId);
+        current = await this.snapshot(current.tabId);
         idle = 0;
         continue;
       }
@@ -308,31 +264,10 @@ export class XiaohongshuBrowserAdapter implements ConnectorAdapter {
         idle = 0;
       }
       await delay(this.waitMs);
-      current = await this.browser.snapshot(current.tabId);
+      current = await this.snapshot(current.tabId);
       idle = imageStepAdvanced(current) || imageGenerating(current) ? 0 : idle + 1;
     }
     return current;
-  }
-
-  private async poll(
-    tabId: string,
-    ready: (page: BrowserPublishPage) => boolean,
-    attempts = 12,
-  ): Promise<BrowserPublishPage> {
-    let page = await this.browser.snapshot(tabId);
-    for (let attempt = 0; attempt < attempts && !ready(page); attempt += 1) {
-      await delay(this.waitMs);
-      page = await this.browser.snapshot(tabId);
-    }
-    return page;
-  }
-
-  async reconcile(
-    input: ConnectorActionRecord,
-    _credential: ResolvedCredential,
-  ): Promise<AdapterResult | "unknown"> {
-    if (input.state === "succeeded") return { ok: true, summary: "already succeeded" };
-    return "unknown";
   }
 }
 
@@ -467,7 +402,7 @@ function noteField(page: BrowserPublishPage) {
 }
 
 function imageStepAdvanced(page: BrowserPublishPage): boolean {
-  return Boolean(publishButton(page) || (page.text ?? "").includes("下一步"));
+  return editorStillOpen(page) || (page.text ?? "").includes("下一步");
 }
 
 function imageGenerating(page: BrowserPublishPage): boolean {
@@ -509,7 +444,7 @@ function freshPublishResult(page: BrowserPublishPage, seenResults: Set<string>):
 }
 
 function publishSucceeded(page: BrowserPublishPage): boolean {
-  return /发布成功/.test(page.text ?? "");
+  return !noteBoxes(page).length && /发布成功/.test(page.text ?? "");
 }
 
 function editorStillOpen(page: BrowserPublishPage): boolean {
@@ -521,9 +456,13 @@ function editorStillOpen(page: BrowserPublishPage): boolean {
 function publishButton(page: BrowserPublishPage) {
   return page.elements.find(
     (element) => element.role === "button"
-      && (element.name ?? "").includes("发布")
-      && !/草稿|发布笔记/.test(element.name ?? ""),
+      && /^(?:立即)?发布$/.test((element.name ?? "").replace(/\s/g, "")),
   );
+}
+
+function hasPublishConfirmation(page: BrowserPublishPage): boolean {
+  return page.elements.some((e) => e.role === "button" && !e.disabled
+    && e.name?.replace(/\s/g, "") === "确认发布");
 }
 
 function delay(ms: number): Promise<void> {
@@ -546,14 +485,15 @@ function publishResultUrl(page: BrowserPublishPage): string | undefined {
 }
 
 function noteUrl(page: BrowserPublishPage): string | undefined {
-  const candidates = [page.url, page.text ?? ""];
-  for (const element of page.elements) {
-    if (element.name) candidates.push(element.name);
-    if (element.href) candidates.push(element.href);
-  }
+  const note = /^https:\/\/(?:www\.xiaohongshu\.com\/(?:explore|discovery\/item)\/|xhslink\.com\/)[^\s"'<>]+/;
+  if (note.test(page.url)) return page.url;
+  // A link quoted in the body or sidebar is not a receipt for this post.
+  if (noteBoxes(page).length || !/^https:\/\/creator\.xiaohongshu\.com\//.test(page.url)) return;
+  const candidates = page.elements.filter((e) => e.name?.trim() === "查看笔记").map((e) => e.href ?? "");
+  const published = page.text?.match(/(?:^|\s)(?:已发布|发布成功)\s+(https:\/\/[^\s"'<>]+)/);
+  if (published) candidates.push(published[1]);
   for (const candidate of candidates) {
-    const match = candidate.match(/https:\/\/(?:www\.xiaohongshu\.com|xhslink\.com)\/[^\s"'<>]+/);
-    if (match) return match[0];
+    if (note.test(candidate)) return candidate;
   }
   return undefined;
 }

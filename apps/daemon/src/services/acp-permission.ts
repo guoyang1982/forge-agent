@@ -46,11 +46,25 @@ function fallbackRejectOptionId(
       option.kind?.includes("reject") ||
       /deny|reject|拒绝/i.test(option.name),
   );
-  return reject?.optionId ?? options[0]?.optionId ?? null;
+  // The first option may be "allow once"; cancel if no reject option exists.
+  return reject?.optionId ?? null;
+}
+
+function isPublishRequest(toolCall: Record<string, unknown>): boolean {
+  const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
+  const publish = /(?:^|[^a-z0-9])connector_publish(?![a-z0-9_])/i;
+  if ([toolCall.name, raw.name, raw.toolName, raw.tool_name, raw.tool].some(
+    (name) => typeof name === "string" && publish.test(name),
+  )) return true;
+  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
+  if (!/\s/.test(title) && publish.test(title)) return true;
+  // Cursor may use the generic title "MCP: tool" with a nested tool descriptor.
+  return /^MCP\b/i.test(title) && publish.test(JSON.stringify(toolCall));
 }
 
 /** Keep permission banners short so authorize buttons stay on screen. */
 export function buildAcpPermissionSummary(toolCall: Record<string, unknown>): string {
+  if (isPublishRequest(toolCall)) return "确认通过连接器对外发布（connector_publish）";
   const kind = readString(toolCall, ["kind", "type"]);
   const title = readString(toolCall, ["title", "name"]);
   const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
@@ -84,6 +98,7 @@ export function buildAcpPermissionSummary(toolCall: Record<string, unknown>): st
  */
 export function acpToolCallNeedsHuman(toolCall: Record<string, unknown>): boolean {
   const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
+  if (isPublishRequest(toolCall)) return true;
   const command = readString(raw, ["command"]) ?? readString(toolCall, ["title", "name"]) ?? "";
   return isHighRiskAcpCommand(command);
 }

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ForgeStore } from "@forge/store";
 import { InMemoryCredentialProvider } from "../credentials.js";
 import { listPublishAccounts } from "./accounts.js";
-import type { BrowserPublishPage, BrowserPublishSession } from "./xiaohongshu-browser.js";
+import type { BrowserPublishPage, BrowserPublishSession } from "./browser-publish.js";
 import {
   ToutiaoBrowserAdapter,
   beginToutiaoLogin,
@@ -49,7 +49,7 @@ function page(overrides: Partial<BrowserPublishPage> = {}): BrowserPublishPage {
 
 function confirmStep(label: "确认发布" | "立即发布" = "确认发布", url?: string): BrowserPublishPage {
   return page({
-    ...(url ? { url } : {}),
+    url: url ?? "https://mp.toutiao.com/profile_v4/graphic/publish",
     text: `${label} 返回编辑`,
     elements: [{ ref: "ok", role: "button", name: label }],
   });
@@ -71,7 +71,9 @@ function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: 
   const opened: string[] = [];
   const typed: string[] = [];
   const clicked: string[] = [];
-  const browser: BrowserPublishSession & { opened: string[]; typed: string[]; clicked: string[] } = {
+  const locks: boolean[] = [];
+  const browser: BrowserPublishSession & { opened: string[]; typed: string[]; clicked: string[]; locks: boolean[] } = {
+    locks,
     opened,
     typed,
     clicked,
@@ -82,9 +84,10 @@ function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: 
       opened.push(url);
       return pages[Math.min(cursor, pages.length - 1)]!;
     },
-    async navigate(_tabId, url) {
-      opened.push(url);
-      return pages[Math.min(cursor, pages.length - 1)]!;
+    async setPublishLock(tabId, locked, editorUrl) {
+      expect(tabId).toBe("tab-1");
+      expect(editorUrl).toBe("https://mp.toutiao.com/profile_v4/graphic/publish");
+      locks.push(locked);
     },
     async snapshot() {
       const current = pages[Math.min(cursor, pages.length - 1)]!;
@@ -92,9 +95,11 @@ function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: 
       return current;
     },
     async clickText(_tabId, text) {
+      expect(locks).toEqual([true]);
       clicked.push(text);
     },
     async type(_tabId, _ref, text) {
+      expect(locks).toEqual([true]);
       typed.push(text);
     },
     async click() {},
@@ -205,6 +210,7 @@ describe("ToutiaoBrowserAdapter", () => {
     const result = await adapter.execute(publishInput(), { ref: "cred://toutiao-browser", bytes: new Uint8Array() });
     expect(result).toMatchObject({ ok: false, error: "文章还缺封面，封面上传还没有接上" });
     expect(browser.clicked).toEqual([]);
+    expect(browser.locks).toEqual([true, false]);
   });
 
   it("waits until the body editor appears after the title", async () => {
@@ -234,7 +240,7 @@ describe("ToutiaoBrowserAdapter", () => {
     expect(result).toMatchObject({ ok: true, url: article });
   });
 
-  it("fills the editor that is already open and chooses no cover", async () => {
+  it("uses a new locked window even with an existing draft and chooses no cover", async () => {
     const draft = page({
       url: "https://mp.toutiao.com/profile_v4/graphic/publish",
       text: "发布文章 请输入正文 预览并发布 无封面",
@@ -250,10 +256,13 @@ describe("ToutiaoBrowserAdapter", () => {
       confirmStep(),
       page({ url: "https://mp.toutiao.com/profile_v4/graphic/publish", text: `发布成功 ${article}` }),
     ]);
+    browser.listTabs = async () => { throw new Error("must not reuse another editor"); };
     const adapter = new ToutiaoBrowserAdapter(browser, () => {});
     const result = await adapter.execute(publishInput(), { ref: "cred://toutiao-browser", bytes: new Uint8Array() });
+    expect(browser.opened).toEqual([draft.url]);
     expect(browser.typed).toEqual(["两字标题", "正文"]);
     expect(browser.clicked).toEqual(["无封面", "预览并发布", "确认发布"]);
+    expect(browser.locks).toEqual([true, false]);
     expect(result).toMatchObject({ ok: true, url: article });
   });
 
@@ -272,7 +281,7 @@ describe("ToutiaoBrowserAdapter", () => {
     expect(result).toMatchObject({ ok: true, url: article });
   });
 
-  it("accepts the creator page once it says the article was published", async () => {
+  it("records submission but does not return the creator console as an article", async () => {
     const done = "https://mp.toutiao.com/profile_v4/manage/content";
     const draft = editor();
     const browser = session([
@@ -284,21 +293,21 @@ describe("ToutiaoBrowserAdapter", () => {
     const adapter = new ToutiaoBrowserAdapter(browser, () => {});
     const result = await adapter.execute(publishInput(), { ref: "cred://toutiao-browser", bytes: new Uint8Array() });
     expect(browser.clicked).toEqual(["预览并发布", "立即发布"]);
-    expect(result).toMatchObject({ ok: true, url: done });
+    expect(result).toEqual({ ok: true, summary: "submitted" });
   });
 
-  it("treats 提交成功 on the articles list as published", async () => {
+  it("treats 提交成功 on the articles list as submitted, not public", async () => {
     const done = "https://mp.toutiao.com/profile_v4/graphic/articles";
     const draft = editor();
     const browser = session([
       draft,
       draft,
       confirmStep(),
-      page({ url: done, text: "审核中 作品管理" }),
+      page({ url: done, text: "提交成功 审核中 作品管理" }),
     ]);
     const adapter = new ToutiaoBrowserAdapter(browser, () => {});
     const result = await adapter.execute(publishInput(), { ref: "cred://toutiao-browser", bytes: new Uint8Array() });
-    expect(result).toMatchObject({ ok: true, url: done });
+    expect(result).toEqual({ ok: true, summary: "submitted" });
   });
 
   it("does not treat a publish page without a success signal as published", async () => {
@@ -314,5 +323,52 @@ describe("ToutiaoBrowserAdapter", () => {
     const result = await adapter.execute(publishInput(), { ref: "cred://toutiao-browser", bytes: new Uint8Array() });
     expect(browser.clicked).toEqual(["预览并发布", "确认发布"]);
     expect(result).toMatchObject({ ok: false, error: "发布后没有确认成功" });
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it.each(["审核中 作品管理", `作品管理 ${article}`, "提交成功率 90%"])("rejects a dashboard without an actual receipt: %s", async (text) => {
+    const browser = session([editor(), editor(), confirmStep(),
+      page({ url: "https://mp.toutiao.com/profile_v4/graphic/articles", text })]);
+    const result = await new ToutiaoBrowserAdapter(browser, () => {}, 0)
+      .execute(publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result.ok).toBe(false);
+    expect(browser.clicked).toEqual(["预览并发布", "确认发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("does not use a quoted article as a receipt and waits for an enabled confirm button", async () => {
+    const disabled = confirmStep();
+    disabled.elements[0].disabled = true;
+    const final = "https://www.toutiao.com/article/1234";
+    const browser = session([editor(), editor(`发布成功 ${article}`), disabled, confirmStep(), page({ url: final })]);
+    const result = await new ToutiaoBrowserAdapter(browser, () => {}, 0)
+      .execute(publishInput({ title: "头条标题", body: `发布成功 ${article}` }), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: true, url: final });
+    expect(browser.clicked).toEqual(["预览并发布", "确认发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("stops at verification even if a confirmation button is present", async () => {
+    const browser = session([editor(), editor(), { ...confirmStep(), text: "请完成安全验证" }]);
+    const result = await new ToutiaoBrowserAdapter(browser, () => {}, 0)
+      .execute(publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("人工验证") });
+    expect(browser.clicked).toEqual(["预览并发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("never writes if locking fails, and releases a locked window if a write fails", async () => {
+    const browser = session([editor()]);
+    const lock = browser.setPublishLock;
+    browser.setPublishLock = async () => { throw new Error("lock failed"); };
+    const adapter = new ToutiaoBrowserAdapter(browser, () => {}, 0);
+    const execute = () => adapter.execute(publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(await execute()).toMatchObject({ ok: false, error: "lock failed" });
+    expect(browser.typed).toEqual([]);
+    browser.setPublishLock = lock;
+    browser.type = async () => { throw new Error("write failed"); };
+    expect(await execute()).toMatchObject({ ok: false, error: "write failed" });
+    expect(browser.locks).toEqual([true, false]);
+    expect(browser.clicked).toEqual([]);
   });
 });

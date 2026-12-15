@@ -1,4 +1,4 @@
-import { composeReadOnlyToolGate } from "./read-only-tools.js";
+import { composeReadOnlyToolGate, isReadOnlyRun } from "./read-only-tools.js";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type {
@@ -106,6 +106,8 @@ import { buildExternalHistoryContext } from "./external-runtime-history.js";
 import { createMcpServerRequestHandler } from "./mcp-permission.js";
 import type { RuntimePolicy } from "@forge/agent-profile";
 import { applyUnattendedRunFlags } from "@forge/execution";
+import type { ToolGrantStore } from "./tool-grant-store.js";
+import { ToolGrantValidationError } from "./tool-grant-store.js";
 
 export interface RunServiceDeps {
   sessions: SessionStore;
@@ -115,6 +117,10 @@ export interface RunServiceDeps {
   scheduleWakeup?: (req: SessionWakeupRequest) => Promise<AutomationRecord>;
   cancelWakeups?: (input: { sessionId: string; cwd: string; wakeupId?: string }) => Promise<number>;
   inbox?: InboxStore;
+  /** In-process grant store for external-runtime MCP bridge injection. */
+  toolGrants?: ToolGrantStore;
+  /** Daemon Unix socket path exposed to forge-mcp-bridge as FORGE_SOCKET. */
+  daemonSocketPath?: string;
 }
 
 /** Bridge used by the durable execution legacy adapter. */
@@ -372,6 +378,12 @@ export async function handleRun(
   const externalRuntime = getExternalRuntime(req.runtime?.provider);
   if (externalRuntime) {
     const priorHistory = buildExternalHistoryContext(historyPack.messages);
+    const daemonToolBridge = createDaemonToolBridgeForRun({
+      req,
+      sessionId,
+      toolGrants: deps.toolGrants,
+      daemonSocketPath: deps.daemonSocketPath,
+    });
     try {
       runEmit({
         type: "status",
@@ -391,6 +403,7 @@ export async function handleRun(
           priorHistory,
           signal: abort.signal,
           emit: runEmit,
+          daemonToolBridge,
         },
       });
       if (result.finalText) {
@@ -404,6 +417,9 @@ export async function handleRun(
         reason: "completed",
       });
     } finally {
+      if (daemonToolBridge?.grantId && deps.toolGrants) {
+        deps.toolGrants.revoke({ grantId: daemonToolBridge.grantId });
+      }
       deps.cancelService.clearRun(sessionId, abort);
     }
   }
@@ -1853,6 +1869,63 @@ async function runTalentSubagent(options: {
       task: visibleTask,
       result: `人才子代理执行失败: ${message}`,
     };
+  }
+}
+
+function normalizeRequestedDaemonTools(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+function createDaemonToolBridgeForRun(options: {
+  req: RunRequest;
+  sessionId: string;
+  toolGrants?: ToolGrantStore;
+  daemonSocketPath?: string;
+}):
+  | {
+      grantToken: string;
+      socketPath: string;
+      grantId: string;
+    }
+  | undefined {
+  const { toolGrants, daemonSocketPath, req, sessionId } = options;
+  if (req.runtime?.provider !== "cursor" || isReadOnlyRun(req)) return undefined;
+  if (!toolGrants || !daemonSocketPath?.trim()) return undefined;
+  const requested = normalizeRequestedDaemonTools(req.requestedDaemonTools);
+  if (!requested.length) return undefined;
+  try {
+    const grant = toolGrants.create({
+      allowedTools: requested,
+      sessionId,
+      ...(typeof req.clientRunId === "string" && req.clientRunId
+        ? { runId: req.clientRunId }
+        : {}),
+    });
+    if (!grant.allowedTools.length) {
+      toolGrants.revoke({ grantId: grant.grantId });
+      return undefined;
+    }
+    return {
+      grantToken: grant.token,
+      socketPath: daemonSocketPath.trim(),
+      grantId: grant.grantId,
+    };
+  } catch (error) {
+    if (error instanceof ToolGrantValidationError) {
+      console.warn(`[forge] daemon tool grant skipped: ${error.message}`);
+      return undefined;
+    }
+    throw error;
   }
 }
 

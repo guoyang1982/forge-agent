@@ -29,7 +29,7 @@ const connectorListPublishAccounts: DaemonExtensionTool = {
 const connectorPublish: DaemonExtensionTool = {
   name: "connector_publish",
   description:
-    "Publish an opaque payload through one connected account. The payload is forwarded unchanged.",
+    "Publish through one connected account. A submitted result means accepted for review, not publicly visible yet. Do not resend.",
   parameters: {
     type: "object",
     properties: {
@@ -58,7 +58,7 @@ const connectorPublish: DaemonExtensionTool = {
       payload: args.payload,
     };
     const published = await publish.service.publish(request, publish.subject);
-    return JSON.stringify({ ok: published.status === "succeeded", ...published });
+    return JSON.stringify({ ok: published.status === "succeeded" || published.status === "submitted", ...published });
   },
 };
 

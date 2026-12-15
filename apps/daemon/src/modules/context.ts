@@ -17,7 +17,7 @@ import type {
 import type { EventStore } from "@forge/event-store";
 import type { ApprovalService } from "@forge/policy";
 import type { DaemonExtensionContext } from "@forge/daemon-extensions";
-import type { ReloadRuntimeResult } from "@forge/protocol";
+import type { NoteLookup, NoteReceipt, ReloadRuntimeResult } from "@forge/protocol";
 import type { ToolGrantStore } from "../services/tool-grant-store.js";
 import type { SessionStore } from "@forge/session";
 import type { BudgetLedgerService } from "@forge/usage-ledger";
@@ -71,6 +71,7 @@ export interface ForgeDaemonContext extends DaemonContext {
   toolGrants: ToolGrantStore;
   extensionTools: DaemonExtensionContext;
   localPublish?: {
+    lookupNote?(input: NoteLookup): Promise<NoteReceipt | null>;
     listAccounts(): Array<{ connectorId: string; accountId: string; name: string }>;
     listStates(): Array<{ connectorId: string; accountId: string; name: string; health: string }>;
     connect(): { connectorId: string; accountId: string; name: string };

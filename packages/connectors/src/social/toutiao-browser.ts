@@ -1,31 +1,33 @@
-import type { SubjectRef } from "@forge/protocol";
+import { BROWSER_PUBLISH_EDITORS, type SubjectRef } from "@forge/protocol";
 import type { Database } from "@forge/store";
 import type { InMemoryCredentialProvider } from "../credentials.js";
 import type {
   AdapterResult,
   ApprovedConnectorAction,
   ConnectorActionInput,
-  ConnectorActionRecord,
   ConnectorAdapter,
   ConnectorProposalPreview,
   ResolvedCredential,
 } from "../types.js";
 import { connectPublishAccount } from "./accounts.js";
-import type { BrowserPublishPage, BrowserPublishSession } from "./xiaohongshu-browser.js";
+import { BrowserPublisher, NO_SUBMIT, type BrowserPublishPage, type BrowserPublishSession } from "./browser-publish.js";
+
+const editor = BROWSER_PUBLISH_EDITORS.toutiao;
 
 export const TOUTIAO_BROWSER_ACCOUNT = {
   connectorId: "toutiao-browser",
-  connectorName: "今日头条",
+  connectorName: editor.name,
   adapterKind: "toutiao-browser",
   accountId: "toutiao-browser-account",
   accountName: "创作者账号",
   credentialRef: "cred://toutiao-browser",
   loginUrl: "https://mp.toutiao.com/profile_v4/index",
-  publishUrl: "https://mp.toutiao.com/profile_v4/graphic/publish",
+  publishUrl: editor.publishUrl,
 } as const;
 
 const SESSION_MARKER = "browser-session";
-const ARTICLE_URL = /https:\/\/www\.toutiao\.com\/(?:item|article|group|i|a)\/\d+/;
+const ARTICLE_URL = /^https:\/\/www\.toutiao\.com\/(?:item|article|group|i|a)\/\d+(?=[/?#\s]|$)/;
+export const TOUTIAO_NO_RECEIPT = "发布后没有确认成功";
 
 export function toutiaoLoginState(page: Pick<BrowserPublishPage, "url" | "title" | "text">):
   | "logged_in"
@@ -64,14 +66,9 @@ export function toutiaoArticle(payload: Record<string, unknown>): { title: strin
   return { ok: false, error: "今日头条文章需要正文" };
 }
 
-export class ToutiaoBrowserAdapter implements ConnectorAdapter {
+export class ToutiaoBrowserAdapter extends BrowserPublisher implements ConnectorAdapter {
   readonly kind = TOUTIAO_BROWSER_ACCOUNT.adapterKind;
-
-  constructor(
-    private readonly browser: BrowserPublishSession,
-    private readonly markNeedsAuth: (accountId: string) => void,
-    private readonly waitMs = 400,
-  ) {}
+  protected readonly site = { ...editor, loginState: toutiaoLoginState, ready: publishSurfaceReady };
 
   async propose(input: ConnectorActionInput): Promise<ConnectorProposalPreview> {
     return { action: input.action, summary: "toutiao browser publish", risk: "low" };
@@ -84,105 +81,60 @@ export class ToutiaoBrowserAdapter implements ConnectorAdapter {
     const article = toutiaoArticle(input.payload);
     if (!("title" in article)) return article;
     try {
-      let page = await this.openPublishPage();
-      const state = toutiaoLoginState(page);
-      if (state !== "logged_in") {
-        if (state === "logged_out") this.markNeedsAuth(input.connectorAccountId);
-        return {
-          ok: false,
-          error: state === "logged_out" ? "创作者登录已失效" : "无法确认创作者页面已登录",
-        };
-      }
-      if ((page.text ?? "").includes("我知道了")) {
-        await this.browser.clickText(page.tabId, "我知道了");
-        page = await this.browser.snapshot(page.tabId);
-      }
-      const title = titleField(page);
-      const body = bodyField(page);
-      if (!title) return { ok: false, error: "创作者发布页上没有可填写的标题" };
-      if (!body) return { ok: false, error: "创作者发布页上没有可填写的正文" };
-      await this.browser.type(page.tabId, title.ref, article.title);
-      await this.browser.type(page.tabId, body.ref, article.body);
-      page = await this.browser.snapshot(page.tabId);
-      if ((page.text ?? "").includes("无封面")) {
-        try {
-          await this.browser.clickText(page.tabId, "无封面");
-          page = await this.browser.snapshot(page.tabId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (!message.includes("Browser element not found: 无封面")) throw error;
-        }
-      }
-      if (coverRequired(page)) {
-        return { ok: false, error: "文章还缺封面，封面上传还没有接上" };
-      }
-      const submitted = await this.submit(page);
-      page = submitted.page;
-      const url = toutiaoResultUrl(page) ?? (submitted.confirmed ? articlesUrl(page) : undefined);
-      if (!url) {
-        return {
-          ok: false,
-          error: submitted.confirmed ? "发布后没有确认成功" : "预览后没有出现确认发布",
-        };
-      }
-      return { ok: true, externalId: url, url, summary: "published" };
+      return await this.withPublishWindow(input.connectorAccountId, (page) => this.publishArticle(page, article));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("Browser element is disabled")) {
         return { ok: false, error: "发布按钮还不能点。文章可能还缺封面或必填项。" };
       }
-      if (message.includes("Browser element not found: 预览并发布")) {
-        return { ok: false, error: "发布页上还没有可点击的预览并发布" };
-      }
+      if (message === "Browser element not found: 预览并发布") return { ok: false, error: NO_SUBMIT };
+      if (/^Browser element not found: (确认发布|立即发布)$/.test(message)) return { ok: false, error: TOUTIAO_NO_RECEIPT };
       return { ok: false, error: message };
     }
   }
 
-  private async openPublishPage(): Promise<BrowserPublishPage> {
-    const existing = await findLoggedInCreatorPage(this.browser);
-    const opened = existing
-      ? await this.browser.navigate(existing.tabId, TOUTIAO_BROWSER_ACCOUNT.publishUrl)
-      : await this.browser.open(TOUTIAO_BROWSER_ACCOUNT.publishUrl);
-    return this.poll(opened.tabId, publishSurfaceReady, 15);
-  }
-
-  private async submit(page: BrowserPublishPage): Promise<{ page: BrowserPublishPage; confirmed: boolean }> {
-    await this.browser.clickText(page.tabId, "预览并发布");
-    page = await this.poll(
-      page.tabId,
-      (next) => Boolean(confirmButton(next)) || Boolean(toutiaoResultUrl(next)),
-      30,
-    );
-    const button = confirmButton(page);
-    if (!button || toutiaoResultUrl(page)) return { page, confirmed: false };
-    // The label shows up before the preview footer can take a click.
-    await delay(this.waitMs * 2);
-    await this.browser.clickText(page.tabId, button);
-    return {
-      page: await this.poll(page.tabId, (next) => Boolean(toutiaoResultUrl(next) || articlesUrl(next)), 45),
-      confirmed: true,
-    };
-  }
-
-  private async poll(
-    tabId: string,
-    ready: (page: BrowserPublishPage) => boolean,
-    attempts = 12,
-  ): Promise<BrowserPublishPage> {
-    let page = await this.browser.snapshot(tabId);
-    for (let attempt = 0; attempt < attempts && !ready(page); attempt += 1) {
-      await delay(this.waitMs);
-      page = await this.browser.snapshot(tabId);
+  private async publishArticle(page: BrowserPublishPage, article: { title: string; body: string }): Promise<AdapterResult> {
+    if (page.text?.includes("我知道了")) {
+      await this.browser.clickText(page.tabId, "我知道了");
+      page = await this.snapshot(page.tabId);
     }
-    return page;
+    const title = titleField(page);
+    const body = bodyField(page);
+    if (!title) return { ok: false, error: "创作者发布页上没有可填写的标题" };
+    if (!body) return { ok: false, error: "创作者发布页上没有可填写的正文" };
+    await this.browser.type(page.tabId, title.ref, article.title);
+    await this.browser.type(page.tabId, body.ref, article.body);
+    page = await this.snapshot(page.tabId);
+    if (page.text?.includes("无封面")) {
+      try {
+        await this.browser.clickText(page.tabId, "无封面");
+        page = await this.snapshot(page.tabId);
+      } catch (error) {
+        if (!(error instanceof Error && error.message.includes("Browser element not found: 无封面"))) throw error;
+      }
+    }
+    if (coverRequired(page)) return { ok: false, error: "文章还缺封面，封面上传还没有接上" };
+    return this.submit(page, article.body);
   }
 
-  async reconcile(
-    input: ConnectorActionRecord,
-    _credential: ResolvedCredential,
-  ): Promise<AdapterResult | "unknown"> {
-    if (input.state === "succeeded") return { ok: true, summary: "already succeeded" };
-    return "unknown";
+  private async submit(page: BrowserPublishPage, body: string): Promise<AdapterResult> {
+    const previous = toutiaoResultUrl(page);
+    const receipt = (next: BrowserPublishPage) => {
+      const url = toutiaoResultUrl(next);
+      return url && url !== previous && !body.includes(url) ? url : undefined;
+    };
+    await this.browser.clickText(page.tabId, "预览并发布");
+    page = await this.poll(page.tabId, (next) => Boolean(confirmButton(next) || receipt(next)), 30);
+    if (!receipt(page)) {
+      const button = confirmButton(page);
+      if (!button) return { ok: false, error: TOUTIAO_NO_RECEIPT };
+      await this.browser.clickText(page.tabId, button);
+      page = await this.poll(page.tabId, (next) => Boolean(receipt(next)), 45);
+    }
+    const url = receipt(page);
+    if (!url) return { ok: false, error: TOUTIAO_NO_RECEIPT };
+    if (!ARTICLE_URL.test(url)) return { ok: true, summary: "submitted" };
+    return { ok: true, externalId: url, url, summary: "published" };
   }
 }
 
@@ -258,23 +210,10 @@ function bodyField(page: BrowserPublishPage) {
     ?? candidates.find((element) => !element.role && (element.name ?? "").length <= 40);
 }
 
-function confirmButton(page: BrowserPublishPage): "确认发布" | "立即发布" | null {
-  const named = (label: "确认发布" | "立即发布") =>
-    page.elements.some((element) => element.role === "button" && (element.name ?? "").trim() === label);
-  if (named("确认发布")) return "确认发布";
-  if (named("立即发布")) return "立即发布";
-  return null;
-}
-
-function articlesUrl(page: BrowserPublishPage): string | undefined {
-  try {
-    const url = new URL(page.url);
-    if (url.protocol !== "https:" || url.hostname !== "mp.toutiao.com") return undefined;
-    if (!/\/graphic\/articles(?:\/|$)/.test(url.pathname)) return undefined;
-    return url.href;
-  } catch {
-    return undefined;
-  }
+function confirmButton(page: BrowserPublishPage) {
+  const buttons = page.elements.filter((element) => element.role === "button" && !element.disabled
+    && editor.stages[1].some((label) => label === element.name?.replace(/\s/g, "")));
+  return buttons.length === 1 ? buttons[0].name?.replace(/\s/g, "") : undefined;
 }
 
 function coverRequired(page: BrowserPublishPage): boolean {
@@ -282,24 +221,22 @@ function coverRequired(page: BrowserPublishPage): boolean {
 }
 
 function toutiaoResultUrl(page: BrowserPublishPage): string | undefined {
-  for (const candidate of [page.url, page.text ?? ""]) {
-    if (typeof candidate !== "string") continue;
-    const match = candidate.match(ARTICLE_URL);
-    if (match) return match[0];
-  }
-  const text = page.text ?? "";
-  // 创作者后台常见成功文案是「提交成功」，不一定出现「发布成功」或文章外链。
-  if (!/发布成功|提交成功/.test(text)) return undefined;
+  const publicUrl = page.url.match(ARTICLE_URL)?.[0];
+  if (publicUrl) return publicUrl;
+  if (titleField(page) || bodyField(page) || confirmButton(page)) return undefined;
+  // A dashboard redirect, a quoted article URL, or another article's review
+  // status does not establish that this article was accepted.
+  const success = page.text?.match(/(?:^|\s)(?:发布成功|提交成功)(?=\s|[！!。]|$)(?:\s+(https:\/\/\S+))?/);
+  if (!success) return undefined;
   try {
     const url = new URL(page.url);
-    if (url.protocol !== "https:" || url.hostname !== "mp.toutiao.com") return undefined;
-    if (url.pathname.includes("/publish")) return undefined;
-    return url.href;
+    if (url.origin !== "https://mp.toutiao.com") return undefined;
+    const article = success[1]?.match(ARTICLE_URL)?.[0];
+    if (article) return article;
+    const links = page.elements.filter((entry) => entry.name?.trim() === "查看文章" && entry.href?.match(ARTICLE_URL));
+    if (links.length === 1) return links[0].href?.match(ARTICLE_URL)?.[0];
+    return url.pathname.includes("/publish") ? undefined : url.href;
   } catch {
     return undefined;
   }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

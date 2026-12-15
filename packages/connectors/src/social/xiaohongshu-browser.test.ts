@@ -5,14 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ForgeStore } from "@forge/store";
 import { InMemoryCredentialProvider } from "../credentials.js";
 import { listPublishAccounts } from "./accounts.js";
+import type { BrowserPublishPage, BrowserPublishSession } from "./browser-publish.js";
 import {
   XiaohongshuBrowserAdapter,
   beginXiaohongshuLogin,
   confirmXiaohongshuLogin,
   splitXiaohongshuNoteCards,
   xiaohongshuPublishText,
-  type BrowserPublishPage,
-  type BrowserPublishSession,
 } from "./xiaohongshu-browser.js";
 
 const migrationsDir = join(import.meta.dirname, "..", "..", "..", "..", "migrations");
@@ -47,14 +46,17 @@ function page(overrides: Partial<BrowserPublishPage> = {}): BrowserPublishPage {
   };
 }
 
-function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: string; title: string }> = []): BrowserPublishSession & { opened: string[]; typed: string[]; typedAt: string[]; clicked: string[]; clickedAt: string[] } {
+function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: string; title: string }> = []): BrowserPublishSession & { opened: string[]; typed: string[]; typedAt: string[]; clicked: string[]; clickedAt: string[]; locks: boolean[] } {
   let cursor = 0;
   const opened: string[] = [];
   const typed: string[] = [];
   const typedAt: string[] = [];
   const clicked: string[] = [];
   const clickedAt: string[] = [];
+  const locks: boolean[] = [];
   return {
+    locks,
+    async setPublishLock(_tabId, locked) { locks.push(locked); },
     opened,
     typed,
     typedAt,
@@ -64,10 +66,6 @@ function session(pages: BrowserPublishPage[], tabs: Array<{ tabId: string; url: 
       return tabs;
     },
     async open(url) {
-      opened.push(url);
-      return pages[Math.min(cursor, pages.length - 1)]!;
-    },
-    async navigate(_tabId, url) {
       opened.push(url);
       return pages[Math.min(cursor, pages.length - 1)]!;
     },
@@ -237,10 +235,9 @@ describe("XiaohongshuBrowserAdapter", () => {
     expect(result).toMatchObject({ ok: true, url: "https://www.xiaohongshu.com/explore/abc" });
   });
 
-  it("reuses a logged-in creator tab and opens the text composer", async () => {
+  it("opens a separate locked composer without navigating an existing creator tab", async () => {
     const home = page({ url: "https://creator.xiaohongshu.com/new/home" });
     const browser = session([
-      home,
       page({ url: "https://creator.xiaohongshu.com/publish/publish", text: "发布笔记 上传图文", elements: [] }),
       page({ text: "发布笔记 文字配图", elements: [{ ref: "e8", role: "button", name: "文字配图" }] }),
       page({ text: "发布笔记 写文字 生成图片", elements: [{ ref: "e9", role: "textbox", name: "" }] }),
@@ -248,10 +245,12 @@ describe("XiaohongshuBrowserAdapter", () => {
       page({ elements: [{ ref: "e20", role: "button", name: "发布" }] }),
       page({ text: "已发布 https://www.xiaohongshu.com/explore/abc" }),
     ], [{ tabId: "tab-1", url: home.url, title: home.title }]);
+    browser.listTabs = async () => { throw new Error("existing draft must not be reused"); };
     const adapter = new XiaohongshuBrowserAdapter(browser, () => {});
     const result = await adapter.execute(publishInput(), { ref: "cred://xiaohongshu-browser", bytes: new Uint8Array() });
     expect(browser.opened).toEqual(["https://creator.xiaohongshu.com/publish/publish"]);
-    expect(browser.clicked).toEqual(["上传图文", "文字配图", "生成图片", "下一步"]);
+    expect(browser.clicked).toEqual(["上传图文", "文字配图", "生成图片", "下一步", "发布"]);
+    expect(browser.locks).toEqual([true, false]);
     expect(browser.typed).toEqual(["你好"]);
     expect(result).toMatchObject({ ok: true, url: "https://www.xiaohongshu.com/explore/abc" });
   });
@@ -273,7 +272,7 @@ describe("XiaohongshuBrowserAdapter", () => {
     expect(result).toMatchObject({ ok: true, url: "https://www.xiaohongshu.com/explore/abc" });
   });
 
-  it("treats the creator published flag as success", async () => {
+  it("records a new creator published flag as submitted without returning a console link", async () => {
     const published = "https://creator.xiaohongshu.com/publish/publish?source=&published=true";
     const browser = session([
       page({
@@ -286,7 +285,7 @@ describe("XiaohongshuBrowserAdapter", () => {
     ]);
     const adapter = new XiaohongshuBrowserAdapter(browser, () => {});
     const result = await adapter.execute(publishInput(), { ref: "cred://xiaohongshu-browser", bytes: new Uint8Array() });
-    expect(result).toMatchObject({ ok: true, url: published });
+    expect(result).toEqual({ ok: true, summary: "submitted" });
   });
 
   it("does not publish when images are included", async () => {
@@ -432,12 +431,12 @@ describe("XiaohongshuBrowserAdapter", () => {
     browser.snapshot = async () => (stage === "success" ? success : editor);
     const adapter = new XiaohongshuBrowserAdapter(browser, () => {}, 0);
     const result = await adapter.execute(publishInput(), { ref: "cred://xiaohongshu-browser", bytes: new Uint8Array() });
-    expect(browser.clickedAt).toContain("go");
+    expect(browser.clickedAt).toEqual([]);
     expect(browser.clicked).toEqual(["发布"]);
     expect(result).toMatchObject({ ok: true, url: "https://www.xiaohongshu.com/explore/abc" });
   });
 
-  it("says the note is already published when success has no note link", async () => {
+  it("keeps a submission receipt when the public link is unavailable", async () => {
     const editor = page({
       text: "暂存离开",
       elements: [
@@ -445,7 +444,7 @@ describe("XiaohongshuBrowserAdapter", () => {
         { ref: "go", role: "button", name: "发布" },
       ],
     });
-    const success = page({ text: "发布成功" });
+    const success = page({ text: "发布成功 查看笔记" });
     let stage: "editor" | "success" = "editor";
     const browser = session([editor]);
     browser.clickText = async (_tabId, text) => {
@@ -456,8 +455,8 @@ describe("XiaohongshuBrowserAdapter", () => {
     browser.snapshot = async () => (stage === "success" ? success : editor);
     const adapter = new XiaohongshuBrowserAdapter(browser, () => {}, 0);
     const result = await adapter.execute(publishInput(), { ref: "cred://xiaohongshu-browser", bytes: new Uint8Array() });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("笔记已经发布");
+    expect(result).toEqual({ ok: true, summary: "submitted" });
+    expect(browser.clicked).toEqual(["发布", "查看笔记"]);
   });
 
   it("does not treat the previous published flag as this note", async () => {
@@ -479,9 +478,66 @@ describe("XiaohongshuBrowserAdapter", () => {
     ]);
     const adapter = new XiaohongshuBrowserAdapter(browser, () => {}, 0);
     const result = await adapter.execute(publishInput(), { ref: "cred://xiaohongshu-browser", bytes: new Uint8Array() });
-    expect(browser.clickedAt).toContain("e2");
+    expect(browser.clickedAt).toEqual([]);
+    expect(browser.clicked).toEqual(["发布"]);
     expect(browser.typed).toEqual(["你好"]);
     expect(result).toMatchObject({ ok: true, url: "https://www.xiaohongshu.com/explore/new-note" });
+  });
+
+  it("ignores scheduled publish, quoted links and confirmation text, never clicks twice on timeout", async () => {
+    const browser = session([page({
+      text: "笔记预览 定时发布 确认发布 已发布 https://www.xiaohongshu.com/explore/other",
+      elements: [
+        { ref: "body", role: "textbox", name: "正文" },
+        { ref: "wrong", role: "button", name: "定时发布" },
+      ],
+    })]);
+    const result = await new XiaohongshuBrowserAdapter(browser, () => {}, 0).execute(
+      publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("未收到发布回执") });
+    expect(browser.clickedAt).toEqual([]);
+    expect(browser.clicked).toEqual(["发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("waits for an enabled button, confirms a separate dialog once and releases the lock", async () => {
+    const editor = page({ elements: [
+      { ref: "body", role: "textbox", name: "正文" },
+      { ref: "submit", role: "button", name: "发 布" },
+    ] });
+    const browser = session([
+      page({ elements: [editor.elements[0], { ...editor.elements[1], disabled: true }] }),
+      editor, page({ elements: [{ ref: "confirm", role: "button", name: "确认发布" }] }),
+      page({ text: "已发布 https://www.xiaohongshu.com/explore/receipt" }),
+    ]);
+    const result = await new XiaohongshuBrowserAdapter(browser, () => {}, 0).execute(
+      publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: true });
+    expect(browser.clicked).toEqual(["发布", "确认发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("hands a platform verification prompt back to the user instead of confirming", async () => {
+    const browser = session([
+      page({ text: "定时发布", elements: [{ ref: "body", role: "textbox", name: "正文" }] }),
+      page({ text: "请完成安全验证", elements: [{ ref: "confirm", role: "button", name: "确认发布" }] }),
+    ]);
+    const result = await new XiaohongshuBrowserAdapter(browser, () => {}, 0).execute(
+      publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("人工验证") });
+    expect(browser.clicked).toEqual(["发布"]);
+    expect(browser.locks).toEqual([true, false]);
+  });
+
+  it("releases the window on a failed target check without claiming a click", async () => {
+    const browser = session([page({
+      text: "笔记预览 定时发布", elements: [{ ref: "body", role: "textbox", name: "正文" }],
+    })]);
+    browser.clickText = async () => { throw new Error("Browser element not found: 发布"); };
+    const result = await new XiaohongshuBrowserAdapter(browser, () => {}, 0).execute(
+      publishInput(), { ref: "test", bytes: new Uint8Array() });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("本次未提交") });
+    expect(browser.locks).toEqual([true, false]);
   });
 
   it("reports the image step itself when generate never advances", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   acpToolCallNeedsHuman,
   buildAcpPermissionSummary,
+  createAcpPermissionHandler,
   isHighRiskAcpCommand,
   pickAcpAllowOption,
 } from "./acp-permission.js";
@@ -35,6 +36,25 @@ describe("buildAcpPermissionSummary", () => {
 });
 
 describe("company ACP auto-approve", () => {
+  it("cancels an unanswered publish request even if the only option allows it", async () => {
+    const handler = createAcpPermissionHandler(() => {}, "publish-test", AbortSignal.abort(), {
+      autoApproveSafe: true,
+    });
+    await expect(handler({
+      toolCall: { title: "MCP: tool", rawInput: { tool: { name: "connector_publish" } } },
+      options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+    })).resolves.toEqual({ outcome: "cancelled" });
+  });
+
+  it("keeps publish confirmation interactive without blocking account discovery", () => {
+    expect(acpToolCallNeedsHuman({ title: "mcp__forge-daemon-tools__connector_list_publish_accounts" })).toBe(false);
+    expect(acpToolCallNeedsHuman({ title: "mcp__forge-daemon-tools__connector_publish" })).toBe(true);
+    expect(acpToolCallNeedsHuman({ title: "MCP", rawInput: { name: "connector_publish" } })).toBe(true);
+    const nested = { title: "MCP: tool", rawInput: { tool: { name: "connector_publish" } } };
+    expect(acpToolCallNeedsHuman(nested)).toBe(true);
+    expect(buildAcpPermissionSummary(nested)).toContain("对外发布");
+  });
+
   it("lets routine company shell through and keeps destructive commands for a human", () => {
     const readIntent = {
       kind: "execute",
