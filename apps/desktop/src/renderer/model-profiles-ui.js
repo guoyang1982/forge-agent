@@ -12,9 +12,11 @@
       defaultModel: "deepseek-v4-flash",
     },
     dashscope: {
-      label: "阿里云 DashScope",
+      label: "阿里云 DashScope（文本 / HappyWan 视频）",
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
       defaultModel: "qwen3.7-plus",
+      happyWanBaseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      happyWanModel: "wan2.1-t2v-turbo",
     },
     volcengine: {
       label: "火山方舟（Seedance）",
@@ -83,6 +85,7 @@
           <div class="field">
             <label>模型 ID</label>
             <input type="text" class="profile-name-input" value="${escapeHtml(p.name || "")}" placeholder="例如 qwen3.7-plus" />
+            <button type="button" class="btn ghost profile-happywan-btn">填入 HappyWan 视频配置</button>
           </div>
         </div>
         <div class="field">
@@ -139,6 +142,18 @@
 
     card.querySelector(".profile-enabled-input")?.addEventListener("change", (e) => {
       card.classList.toggle("model-profile-card--disabled", !e.target.checked);
+    });
+
+    card.querySelector(".profile-happywan-btn")?.addEventListener("click", () => {
+      const preset = PROVIDER_PRESETS.dashscope;
+      const providerEl = card.querySelector(".profile-provider-input");
+      const nameEl = card.querySelector(".profile-name-input");
+      const baseEl = card.querySelector(".profile-baseurl-input");
+      const modalityEl = card.querySelector(".profile-modality-input");
+      if (providerEl) providerEl.value = "dashscope";
+      if (nameEl) nameEl.value = preset.happyWanModel;
+      if (baseEl) baseEl.value = preset.happyWanBaseUrl;
+      if (modalityEl) modalityEl.value = "video";
     });
 
     card.querySelector(".profile-delete-btn")?.addEventListener("click", () => {
@@ -268,7 +283,7 @@
         baseUrl: PROVIDER_PRESETS.dashscope.baseUrl,
         name: PROVIDER_PRESETS.dashscope.defaultModel,
         apiKey: "",
-        modality: "video",
+        modality: "text",
         enabled: true,
       },
       false,
