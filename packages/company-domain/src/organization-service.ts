@@ -163,6 +163,13 @@ export const OPERATING_SEATS = [
     talentTemplateId: "marketing-growth-hacker",
   },
   {
+    title: "视频制作专员",
+    department: "运营部",
+    charter:
+      "负责脚本、分镜、视频生成、剪辑审核与多平台交付。可使用已配置的视频模型生成素材；无对外发布权，发布须经负责人确认。",
+    talentTemplateId: "marketing-video-production-specialist",
+  },
+  {
     title: "客户支持",
     department: "运营部",
     charter: "负责用户问题与反馈归集。无实现权、无发布权。",
