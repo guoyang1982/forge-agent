@@ -165,6 +165,11 @@ export class LlmClient {
   }
 
   async chat(options: LlmChatOptions): Promise<LlmChatResult> {
+    if (this.config.modality === "video") {
+      throw new Error(
+        `Model "${this.config.name}" is configured for video generation and cannot be used with LlmClient.chat; use the media task service instead.`,
+      );
+    }
     const apiMessages = options.supportsVision
       ? options.messages
       : sanitizeMessagesForTextOnlyApi(options.messages);

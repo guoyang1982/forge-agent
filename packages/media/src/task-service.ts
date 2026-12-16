@@ -84,31 +84,40 @@ export class MediaTaskService {
   }
 
   private async run(input: MediaGenerationInput): Promise<MediaTaskResult> {
-    const submitted = await this.adapter.submit(input, this.options.signal);
-    let current = submitted;
-    const maxPolls = this.options.maxPolls ?? 120;
-    for (let poll = 0; current.status === "queued" || current.status === "processing"; poll += 1) {
-      if (poll >= maxPolls) {
-        return this.failed(current.id, "media task timed out");
+    let taskId = "unknown";
+    try {
+      const submitted = await this.adapter.submit(input, this.options.signal);
+      taskId = submitted.id;
+      let current = submitted;
+      const maxPolls = this.options.maxPolls ?? 120;
+      for (let poll = 0; current.status === "queued" || current.status === "processing"; poll += 1) {
+        if (poll >= maxPolls) {
+          return this.failed(current.id, "media task timed out");
+        }
+        await delay(this.options.pollIntervalMs ?? 1_000, this.options.signal);
+        current = await this.adapter.getStatus(current.id, this.options.signal);
       }
-      await delay(this.options.pollIntervalMs ?? 1_000, this.options.signal);
-      current = await this.adapter.getStatus(current.id, this.options.signal);
+      if (current.status !== "succeeded" || !current.outputUrl) {
+        return this.failed(current.id, "provider request failed");
+      }
+      const asset = await this.storage.saveFromUrl(current.outputUrl, {
+        provider: this.adapter.provider,
+        model: this.adapter.model,
+        taskId: current.id,
+      });
+      return {
+        taskId: current.id,
+        provider: this.adapter.provider,
+        model: this.adapter.model,
+        status: "succeeded",
+        asset,
+      };
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return { ...this.failed(taskId, "media task cancelled"), status: "cancelled" };
+      }
+      return this.failed(taskId, "provider request failed");
     }
-    if (current.status !== "succeeded" || !current.outputUrl) {
-      return this.failed(current.id, "provider request failed");
-    }
-    const asset = await this.storage.saveFromUrl(current.outputUrl, {
-      provider: this.adapter.provider,
-      model: this.adapter.model,
-      taskId: current.id,
-    });
-    return {
-      taskId: current.id,
-      provider: this.adapter.provider,
-      model: this.adapter.model,
-      status: "succeeded",
-      asset,
-    };
   }
 
   private failed(taskId: string, error: string): MediaTaskResult {

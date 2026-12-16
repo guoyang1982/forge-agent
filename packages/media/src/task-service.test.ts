@@ -54,4 +54,17 @@ describe("MediaTaskService", () => {
     expect(result.asset).toBeUndefined();
     expect(result.error).toBe("provider request failed");
   });
+
+  it("redacts provider and storage errors", async () => {
+    const adapter: MediaProviderAdapter = {
+      provider: "test",
+      model: "test-video",
+      submit: vi.fn(async () => { throw new Error("secret provider payload"); }),
+      getStatus: vi.fn(),
+    };
+    const result = await new MediaTaskService(adapter, storage(), { pollIntervalMs: 0 })
+      .createAndWait({ prompt: "test" }, "error");
+    expect(result).toMatchObject({ status: "failed", error: "provider request failed" });
+    expect(JSON.stringify(result)).not.toContain("secret provider payload");
+  });
 });
