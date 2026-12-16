@@ -364,29 +364,40 @@ async function sendAutomationNotification(
 /** Timer tick for a company loop: start the next round on the work item, don't run a second agent. */
 export async function executeCompanyLoopTick(
   automationId: string,
-  deps: { store: AutomationStore },
+  deps: {
+    store: AutomationStore;
+    scheduler?: { reschedule(id: string): Promise<void> };
+  },
   runOpts: { occurrenceRef?: string } | undefined,
   start: () => Promise<{ runId: string }>,
 ): Promise<AutomationRunRecord> {
   const triggerRef = runOpts?.occurrenceRef ? `automation-schedule:${runOpts.occurrenceRef}` : undefined;
   const existing = triggerRef ? deps.store.getRunByTriggerRef(automationId, triggerRef) : null;
-  if (existing?.status === "success") return existing;
+  if (existing?.status === "success") {
+    await advanceCompanyLoopSchedule(automationId, deps);
+    return existing;
+  }
   const run = existing ?? deps.store.insertRun({
     automationId,
-    sessionId: "",
+    // Company loops reuse the work-item run; no chat session is created for the tick itself.
+    sessionId: "company-loop",
     status: "running",
     trigger: "schedule",
     triggerRef,
   });
   try {
     const started = await start();
-    return deps.store.updateRun(run.id, {
+    // Only durable_run_id points at core_runs. workflow_instance_id has a FK to
+    // core_workflow_instances and must stay null for these ticks.
+    const saved = deps.store.updateRun(run.id, {
       status: "success",
       finishedAt: new Date().toISOString(),
       preview: "已按周期再跑一轮",
-      workflowInstanceId: started.runId,
+      error: null,
       durableRunId: started.runId,
     })!;
+    await advanceCompanyLoopSchedule(automationId, deps);
+    return saved;
   } catch (error) {
     return deps.store.updateRun(run.id, {
       status: "failed",
@@ -394,6 +405,23 @@ export async function executeCompanyLoopTick(
       error: error instanceof Error ? error.message : String(error),
     })!;
   }
+}
+
+async function advanceCompanyLoopSchedule(
+  automationId: string,
+  deps: {
+    store: AutomationStore;
+    scheduler?: { reschedule(id: string): Promise<void> };
+  },
+): Promise<void> {
+  const auto = deps.store.get(automationId);
+  if (!auto || auto.trigger.type !== "cron") return;
+  deps.store.touchLastRun(automationId);
+  deps.store.setNextRunAt(
+    automationId,
+    computeNextRun(auto.trigger.cron, auto.trigger.timezone),
+  );
+  await deps.scheduler?.reschedule(automationId);
 }
 
 export async function executeAutomation(

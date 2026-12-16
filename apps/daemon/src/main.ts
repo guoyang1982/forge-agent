@@ -433,7 +433,12 @@ schedulerHost = new AutomationSchedulerHost({
       ? companyLoopWorkItemId(automationStore.get(id)?.description)
       : null;
     if (workItemId) {
-      return executeCompanyLoopTick(id, { store: automationStore }, opts, () => startScheduledCompanyLoop(workItemId));
+      return executeCompanyLoopTick(
+        id,
+        { store: automationStore, scheduler: schedulerHost },
+        opts,
+        () => startScheduledCompanyLoop(workItemId),
+      );
     }
     return executeAutomation(id, trigger, {
       store: automationStore,

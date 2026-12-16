@@ -58,6 +58,21 @@ describe("AutomationScheduler", () => {
     vi.useRealTimers();
   });
 
+  it("fires overdue jobs immediately instead of dropping them", async () => {
+    const executed: string[] = [];
+    const sched = new AutomationScheduler({
+      listJobs: async () => [
+        { id: "late", nextRunAt: new Date(Date.now() - 60_000).toISOString() },
+      ],
+      onFire: async (id) => {
+        executed.push(id);
+      },
+    });
+    await sched.reload();
+    await vi.waitFor(() => expect(executed).toEqual(["late"]));
+    sched.stop();
+  });
+
   it("does not pass delays beyond Node's timer limit to setTimeout", async () => {
     vi.useFakeTimers();
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
