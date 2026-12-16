@@ -201,6 +201,9 @@ function applyEnvOverrides(cfg: ForgeConfig): ForgeConfig {
   if (model.provider === "dashscope" && env.DASHSCOPE_API_KEY && !model.apiKey) {
     model.apiKey = env.DASHSCOPE_API_KEY;
   }
+  if (model.provider === "volcengine" && env.VOLCENGINE_API_KEY && !model.apiKey) {
+    model.apiKey = env.VOLCENGINE_API_KEY;
+  }
 
   if (env.FORGE_MAX_STEPS) {
     const n = parseInt(env.FORGE_MAX_STEPS, 10);

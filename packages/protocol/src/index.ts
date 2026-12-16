@@ -1470,6 +1470,8 @@ export interface ModelOptions {
   reasoning_effort?: "low" | "medium" | "high";
 }
 
+export type ModelModality = "text" | "video";
+
 /** Saved credentials + model id for one vendor (stored in config profiles). */
 export type ModelProfile = {
   provider?: string;
@@ -1480,6 +1482,7 @@ export type ModelProfile = {
   enabled?: boolean;
   /** Force enable/disable vision for this profile (overrides name heuristic). */
   vision?: boolean;
+  modality?: ModelModality;
   options?: ModelOptions;
 };
 
@@ -1543,6 +1546,7 @@ export interface ForgeConfig {
     visionMode?: "auto" | "native" | "off";
     /** Force enable/disable vision regardless of model id heuristic. */
     vision?: boolean;
+    modality?: ModelModality;
     options?: ModelOptions;
   };
   limits: {

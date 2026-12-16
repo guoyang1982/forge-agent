@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildModelPatch, formatProvidersList, getProvider } from "./providers.js";
+import { buildModelPatch, formatProvidersList, getProvider, getProviderModel } from "./providers.js";
 
 describe("MODEL_PROVIDERS", () => {
   it("includes deepseek v4 models", () => {
@@ -23,6 +23,15 @@ describe("MODEL_PROVIDERS", () => {
     expect(p?.models.map((m) => m.id)).toContain("qwen3.7-plus");
     const patch = buildModelPatch("dashscope", "qwen3.7-plus");
     expect(patch.name).toBe("qwen3.7-plus");
+  });
+
+  it("registers HappyWan as a video model and Seedance as a video provider", () => {
+    expect(getProviderModel("dashscope", "happywan")).toMatchObject({ modality: "video" });
+    expect(getProvider("volcengine")?.models).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "doubao-seedance-2-5-260628", modality: "video" })]),
+    );
+    expect(buildModelPatch("dashscope", "happywan").modality).toBe("video");
+    expect(buildModelPatch("volcengine", "doubao-seedance-2-5-260628").modality).toBe("video");
   });
 
   it("formatProvidersList includes provider id", () => {

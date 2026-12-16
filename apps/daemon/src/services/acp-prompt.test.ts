@@ -28,6 +28,14 @@ describe("acp-prompt", () => {
     expect(text).toContain("include its relative path in the final answer");
   });
 
+  it("injects media generation file rules for local videos", () => {
+    const text = expandRunPromptText(request("生成一个本地视频"));
+
+    expect(text).toContain("create a real image or video file in the workspace");
+    expect(text).toContain("include its relative path in the final answer");
+    expect(text).toContain("Do not say a media file was generated unless");
+  });
+
   it("allows external runtimes to use direct Computer Use MCP tools", () => {
     const text = expandRunPromptText(request("打开终端并查看当前状态"));
 
