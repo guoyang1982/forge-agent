@@ -56,6 +56,13 @@ describe("delivery UI", () => {
     expect(ui.renderResearchPage(model)).toContain("调研正在进行");
   });
 
+  it("labels video outputs as previewable media", () => {
+    const html = ui.renderOutputList([{ id: "video-1", mediaType: "video/mp4", workTitle: "宣传片", workState: "completed" }]);
+    expect(html).toContain("视频产物");
+    expect(html).toContain("预览视频");
+    expect(html).toContain('data-output-media-type="video/mp4"');
+  });
+
   it("escapes generated report markup", () => {
     const html = ui.renderDocument('# Report\n<script>alert(1)</script>');
     expect(html).not.toContain('<script>');

@@ -32,4 +32,24 @@ describe("WorkspaceMediaStorage", () => {
     await expect(storage.saveFromUrl("https://other.example.test/result.mp4", { provider: "x", model: "y", taskId: "2" }))
       .rejects.toThrow("not allowed");
   });
+
+  it("can register the downloaded bytes in the existing artifact service", async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-media-"));
+    roots.push(root);
+    const registerArtifact = async (input: { mediaType: string; content: Buffer; metadata: Record<string, unknown> }) => {
+      expect(input.mediaType).toBe("video/mp4");
+      expect(input.content.byteLength).toBe(3);
+      expect(input.metadata.taskId).toBe("task-2");
+      return { id: "artifact-video-2" };
+    };
+    const storage = new WorkspaceMediaStorage({
+      root,
+      allowedHosts: ["cdn.example.test"],
+      registerArtifact,
+      fetchImpl: async () => new Response(new Uint8Array([0, 1, 2]), { headers: { "content-type": "video/mp4" } }),
+    });
+    await expect(storage.saveFromUrl("https://cdn.example.test/result.mp4", {
+      provider: "aliyun", model: "happywan", taskId: "task-2",
+    })).resolves.toMatchObject({ artifactId: "artifact-video-2" });
+  });
 });

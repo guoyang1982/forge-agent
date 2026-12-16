@@ -199,13 +199,19 @@
   }
 
   function renderOutputList(outputs) {
-    return (outputs || []).map((output) => `<div class="output-row">
-      <div><b>${escapeHtml(output.kind === "report" || output.content !== undefined ? "执行报告" : "交付文件")}</b>
+    return (outputs || []).map((output) => {
+      const isVideo = /^video\//i.test(String(output.mediaType || ""));
+      const isImage = /^image\//i.test(String(output.mediaType || ""));
+      const label = isVideo ? "视频产物" : isImage ? "图片产物" : output.kind === "report" || output.content !== undefined ? "执行报告" : "交付文件";
+      const action = isVideo ? "预览视频" : isImage ? "预览图片" : "查看内容";
+      return `<div class="output-row">
+      <div><b>${escapeHtml(label)}</b>
         <small>${escapeHtml(output.workTitle || "")}${output.current === false ? " · 历史版本" : ""} · ${escapeHtml(labelState(output.workState))}</small>
         <small>${escapeHtml(output.createdAt ? new Date(output.createdAt).toLocaleString("zh-CN") : output.mediaType || "")}</small>
       </div>
-      <button type="button" class="ghost" data-open-output="${escapeHtml(output.id)}" data-output-work="${escapeHtml(output.workItemId)}">查看内容</button>
-    </div>`).join("");
+      <button type="button" class="ghost" data-open-output="${escapeHtml(output.id)}" data-output-work="${escapeHtml(output.workItemId)}" data-output-media-type="${escapeHtml(output.mediaType || "")}">${action}</button>
+    </div>`;
+    }).join("");
   }
 
   function renderArtifactsPanel(model) {

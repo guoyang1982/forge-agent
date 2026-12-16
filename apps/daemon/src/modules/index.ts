@@ -7,6 +7,7 @@ import { createDaemonToolsModule } from "./daemon-tools-module.js";
 import type { ForgeDaemonContext } from "./context.js";
 import { createEventModule } from "./event-module.js";
 import { createEvidenceModule } from "./evidence-module.js";
+import { createMediaModule } from "./media-module.js";
 import { createExecutionModule } from "./execution-module.js";
 import { createGovernanceModule } from "./governance-module.js";
 import { createRuntimeModule } from "./runtime-module.js";
@@ -23,6 +24,7 @@ export function createDaemonModules(
     createWorkspaceModule(),
     createGovernanceModule(),
     createEvidenceModule(),
+    createMediaModule(),
     createSessionModule(),
     createRuntimeModule(),
     createAssetsModule(),

@@ -7,6 +7,11 @@ export type WorkspaceMediaStorageOptions = {
   maxBytes?: number;
   fetchImpl?: typeof fetch;
   allowedHosts?: readonly string[];
+  registerArtifact?: (input: {
+    mediaType: string;
+    content: Buffer;
+    metadata: Record<string, unknown>;
+  }) => Promise<{ id: string }>;
 };
 
 /** Downloads a provider result into a Forge-owned workspace path. */
@@ -46,7 +51,15 @@ export class WorkspaceMediaStorage implements MediaStorage {
       if (error.code !== "EEXIST") throw error;
       await writeFile(absolutePath, bytes);
     });
+    const artifact = this.options.registerArtifact
+      ? await this.options.registerArtifact({
+          mediaType: mimeType,
+          content: Buffer.from(bytes),
+          metadata: { provider: metadata.provider, model: metadata.model, taskId: metadata.taskId, sourceUrl: parsed.origin },
+        })
+      : undefined;
     return {
+      ...(artifact ? { artifactId: artifact.id } : {}),
       path: relativePath,
       mimeType,
       size: bytes.byteLength,

@@ -26,6 +26,7 @@ export interface ProviderTask {
 }
 
 export interface MediaAsset {
+  artifactId?: string;
   path: string;
   mimeType: string;
   size?: number;

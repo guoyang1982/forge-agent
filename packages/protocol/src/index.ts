@@ -1708,6 +1708,7 @@ export const DAEMON_METHODS = {
   TALENTS_LIST_AGENT_RUNS: "talents.list_agent_runs",
   TALENTS_LIST_AGENT_MEMORY: "talents.list_agent_memory",
   GET_CONFIG: "get_config",
+  MEDIA_GENERATE: "media.generate",
   RELOAD_RUNTIME: "reload_runtime",
   LIST_AUTOMATIONS: "list_automations",
   GET_AUTOMATION: "get_automation",
