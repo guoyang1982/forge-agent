@@ -20606,6 +20606,12 @@ function bindActions() {
       state.config,
     );
   });
+  $("addHappyWanBtn")?.addEventListener("click", () => {
+    window.ForgeModelProfilesUI?.addPresetProfileCard($("modelProfilesList"), state.config, "happywan");
+  });
+  $("addSeedanceBtn")?.addEventListener("click", () => {
+    window.ForgeModelProfilesUI?.addPresetProfileCard($("modelProfilesList"), state.config, "seedance");
+  });
 
   $("saveModelProfilesBtn")?.addEventListener("click", async () => {
     const btn = $("saveModelProfilesBtn");

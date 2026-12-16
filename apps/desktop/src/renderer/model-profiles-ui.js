@@ -85,7 +85,6 @@
           <div class="field">
             <label>模型 ID</label>
             <input type="text" class="profile-name-input" value="${escapeHtml(p.name || "")}" placeholder="例如 qwen3.7-plus" />
-            <button type="button" class="btn ghost profile-happywan-btn">填入 HappyWan 视频配置</button>
           </div>
         </div>
         <div class="field">
@@ -142,18 +141,6 @@
 
     card.querySelector(".profile-enabled-input")?.addEventListener("change", (e) => {
       card.classList.toggle("model-profile-card--disabled", !e.target.checked);
-    });
-
-    card.querySelector(".profile-happywan-btn")?.addEventListener("click", () => {
-      const preset = PROVIDER_PRESETS.dashscope;
-      const providerEl = card.querySelector(".profile-provider-input");
-      const nameEl = card.querySelector(".profile-name-input");
-      const baseEl = card.querySelector(".profile-baseurl-input");
-      const modalityEl = card.querySelector(".profile-modality-input");
-      if (providerEl) providerEl.value = "dashscope";
-      if (nameEl) nameEl.value = preset.happyWanModel;
-      if (baseEl) baseEl.value = preset.happyWanBaseUrl;
-      if (modalityEl) modalityEl.value = "video";
     });
 
     card.querySelector(".profile-delete-btn")?.addEventListener("click", () => {
@@ -294,10 +281,27 @@
     card.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
+  function addPresetProfileCard(listEl, cfg, presetId) {
+    const preset = presetId === "seedance"
+      ? { id: "seedance", provider: "volcengine", name: PROVIDER_PRESETS.volcengine.defaultModel, baseUrl: PROVIDER_PRESETS.volcengine.baseUrl }
+      : { id: "happywan", provider: "dashscope", name: PROVIDER_PRESETS.dashscope.happyWanModel, baseUrl: PROVIDER_PRESETS.dashscope.happyWanBaseUrl };
+    const existing = new Set([...listEl.querySelectorAll(".profile-id-input")].map((input) => input.value.trim()));
+    let id = preset.id;
+    let suffix = 2;
+    while (existing.has(id)) id = `${preset.id}-${suffix++}`;
+    const wrap = document.createElement("div");
+    wrap.innerHTML = profileCardHtml(id, { provider: preset.provider, name: preset.name, baseUrl: preset.baseUrl, apiKey: "", modality: "video", enabled: true }, false);
+    const card = wrap.firstElementChild;
+    listEl.appendChild(card);
+    bindCardEvents(card, listEl, () => cfg?.activeProfile);
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
   window.ForgeModelProfilesUI = {
     renderModelProfilesList,
     collectProfilesFromList,
     addEmptyProfileCard,
+    addPresetProfileCard,
     refreshActiveBadges,
   };
 })();
