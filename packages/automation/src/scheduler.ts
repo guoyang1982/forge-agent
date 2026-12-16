@@ -57,7 +57,12 @@ export class AutomationScheduler {
     if (this.stopped || !job.nextRunAt) return;
 
     const delay = new Date(job.nextRunAt).getTime() - Date.now();
-    if (delay <= 0) return;
+    // Overdue jobs must still fire. Catch-up covers daemon start; this covers
+    // long-running processes whose next_run_at slipped into the past.
+    if (delay <= 0) {
+      void this.deps.onFire(job.id);
+      return;
+    }
 
     const timer = setTimeout(() => {
       this.timers.delete(job.id);

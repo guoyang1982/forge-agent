@@ -180,7 +180,7 @@ const state = {
   matKind: "file",
   editEmployee: "",
   orgTab: "people",
-  reader: "",
+  reader: null,
   readerEdit: false,
   editingItem: "",
   editDraft: null,
@@ -891,11 +891,24 @@ function refreshItemView() {
   else if (state.selectedId) showPage("item");
 }
 
+function versionButtons(key, versions, { selected, pending = false } = {}) {
+  if (!versions.length) return "";
+  const latest = versions.at(-1);
+  return `<div class="doc-versions${selected ? " reader-versions" : ""}" role="group" aria-label="版本记录">${versions.map((v) => {
+    const active = selected ? v === selected : !pending && v === latest;
+    const status = OUTPUT_STATUS[v.status] || v.status;
+    const tip = [status, v.by, formatTime(v.createdAt), v.returnReason ? `${v.status === "accepted" ? "继续" : "退回"}：${v.returnReason}` : ""]
+      .filter(Boolean).join(" · ");
+    const suffix = pending ? ` · ${status}` : v === latest ? (active ? " · 当前" : " · 最新") : "";
+    return `<button type="button" class="ver-mark${active ? " on" : ""}" data-read="${esc(key)}" data-output-id="${esc(v.id)}" title="${esc(tip)}"${selected ? ` aria-pressed="${active}"` : ""}>第 ${esc(v.version)} 版${esc(suffix)}</button>`;
+  }).join("")}</div>`;
+}
+
 function renderReader() {
   const host = $("#reader");
   if (!host) return;
   const d = state.detail;
-  const key = state.reader;
+  const key = state.reader?.key;
   const stepId = key && d && key.startsWith(`${d.id}:`) ? key.slice(d.id.length + 1) : "";
   const versions = stepId ? (d.outputs || []).filter((output) => output.stepId === stepId) : [];
   const latest = versions.at(-1);
@@ -908,10 +921,12 @@ function renderReader() {
     return;
   }
   const step = d.flow?.steps?.find((item) => item.id === stepId);
-  const canEdit = latest.status === "waiting" && d.status === "wait_you" && step && !HUMAN_ROLES.has(step.role);
+  const selected = versions.find((v) => v.id === state.reader.outputId) || latest;
+  const historical = selected !== latest;
+  const canEdit = !historical && latest.status === "waiting" && d.status === "wait_you" && step && !HUMAN_ROLES.has(step.role);
   const editing = state.readerEdit && canEdit;
-  const identity = `${d.id}:${stepId}:${latest.id}`;
-  const revision = `${latest.version}:${latest.status}:${latest.bodyMd.length}:${editing ? "edit" : "view"}`;
+  const identity = `${key}:${selected.id}`;
+  const revision = `${latest.id}:${selected.status}:${selected.updatedAt}:${selected.bodyMd.length}:${editing ? "edit" : canEdit ? "editable" : "view"}`;
   const sameDoc = host.dataset.doc === identity;
   // Quiet refresh must not wipe scroll or an in-progress edit draft.
   if (sameDoc && host.dataset.rev === revision && !host.classList.contains("hidden") && !editing) return;
@@ -932,21 +947,16 @@ function renderReader() {
         ${canEdit ? `<button type="button" class="btn primary" data-edit-doc="${esc(key)}">编辑</button>` : ""}
         <button type="button" class="btn" data-close-reader>关闭</button>
       </div>`;
-  const versionMarks = !editing && versions.length > 1
-    ? `<div class="doc-versions reader-versions">${versions.map((v, i) => {
-        const current = i === versions.length - 1;
-        const tip = [OUTPUT_STATUS[v.status] || v.status, v.by, formatTime(v.createdAt), v.returnReason ? `${v.status === "accepted" ? "继续" : "退回"}：${v.returnReason}` : ""]
-          .filter(Boolean).join(" · ");
-        return `<span class="ver-mark${current ? " on" : ""}" title="${esc(tip)}">第 ${v.version} 版${current ? " · 当前" : ""}</span>`;
-      }).join("")}</div>`
-    : "";
+  const versionMarks = !editing && versions.length > 1 ? versionButtons(key, versions, { selected }) : "";
+  const titleSuffix = historical ? ` · 第 ${selected.version} 版（只读）` : editing ? " · 编辑" : "";
+  const meta = [step?.name, OUTPUT_STATUS[selected.status], selected.by, formatTime(selected.createdAt)].filter(Boolean).join(" · ");
   const bodyHtml = editing
     ? `<div class="reader-body reader-edit">
         <p class="hint">全屏编辑 Markdown，可滚动查看全文。保存后仍需在工作台点「确认」才会进入下一步。</p>
         <textarea id="readerEditBody" class="reader-edit-area" maxlength="200000">${esc(draft || latest.bodyMd || "")}</textarea>
       </div>`
-    : `<div class="reader-body">${markdown(latest.bodyMd)}</div>`;
-  host.innerHTML = `<div class="reader-bar"><div><p class="muted small">${esc(d.title)}</p><h2 id="readerTitle">${esc(latest.title)}${editing ? " · 编辑" : ""}</h2><p class="hint">${esc([step?.name, OUTPUT_STATUS[latest.status], latest.by, formatTime(latest.createdAt)].filter(Boolean).join(" · "))}</p>${versionMarks}</div>${actions}</div>${bodyHtml}`;
+    : `<div class="reader-body">${markdown(selected.bodyMd)}</div>`;
+  host.innerHTML = `<div class="reader-bar"><div><p class="muted small">${esc(d.title)}</p><h2 id="readerTitle">${esc(selected.title + titleSuffix)}</h2><p class="hint">${esc(meta)}</p>${versionMarks}</div>${actions}</div>${bodyHtml}`;
   if (editing) {
     const area = $("#readerEditBody", host);
     area?.focus();
@@ -1116,17 +1126,7 @@ function bannerFor(d, step) {
 }
 
 function outputCard({ d, stepMeta, versions, latest, key, waiting, editable }) {
-  const history = versions.slice(0, -1);
   const edited = latest.updatedAt && latest.createdAt && latest.updatedAt !== latest.createdAt;
-  const versionMarks = versions.length
-    ? `<div class="doc-versions" aria-label="版本记录">${versions.map((v, i) => {
-        const current = i === versions.length - 1;
-        const label = `第 ${v.version} 版`;
-        const tip = [OUTPUT_STATUS[v.status] || v.status, v.by, formatTime(v.createdAt), v.returnReason ? `${v.status === "accepted" ? "继续" : "退回"}：${v.returnReason}` : ""]
-          .filter(Boolean).join(" · ");
-        return `<span class="ver-mark${current ? " on" : ""}" title="${esc(tip)}">${esc(label)}${current ? " · 当前" : ""}</span>`;
-      }).join("")}</div>`
-    : "";
   const meta = [
     stepMeta?.name || "",
     latest.by || "",
@@ -1148,9 +1148,9 @@ function outputCard({ d, stepMeta, versions, latest, key, waiting, editable }) {
       </div>
       <p class="hint doc-card-meta">${esc(meta)}</p>
       ${buildDocHints}
-      ${versionMarks}
       <p class="doc-card-hint">点击放大阅读全文</p>
     </button>
+    ${versionButtons(key, versions)}
     <div class="doc-card-actions">
       ${editable ? `<button type="button" class="btn primary" data-edit-doc="${esc(key)}">编辑</button>` : ""}
       <button type="button" class="btn" data-read="${esc(key)}">放大阅读</button>
@@ -1178,12 +1178,6 @@ function currentStepCard(d, step) {
   const versions = outputs.filter((o) => o.stepId === d.stepId);
   const latest = versions.at(-1);
   const key = `${d.id}:${d.stepId}`;
-  const versionMarks = versions.length
-    ? `<div class="doc-versions" aria-label="本步骤历史版本">${versions.map((v) => {
-        const tip = [OUTPUT_STATUS[v.status] || v.status, v.by, formatTime(v.createdAt), v.returnReason ? `${v.status === "accepted" ? "继续" : "退回"}：${v.returnReason}` : ""].filter(Boolean).join(" · ");
-        return `<span class="ver-mark" title="${esc(tip)}">第 ${v.version} 版 · ${esc(OUTPUT_STATUS[v.status] || v.status)}</span>`;
-      }).join("")}</div>`
-    : "";
   const flowLine = [
     prev ? `上一步交来「${prev.title}」` : (d.materials || []).length ? "上一步交来：你提供的资料" : "从这一步开始",
     next ? `交出后进入「${next.name}」` : "",
@@ -1197,7 +1191,7 @@ function currentStepCard(d, step) {
       <div class="doc-card-title"><span class="name">${esc(step.output?.name || step.name)}</span></div>
       <p class="hint doc-card-meta">${esc(who)}${d.status === "running" ? "，交稿后会出现在这里" : ""}</p>
       <p class="hint doc-card-meta">${esc(flowLine)}</p>
-      ${versionMarks}
+      ${versionButtons(key, versions, { pending: true })}
       ${latest && latest.stepSeq !== d.seq ? `<p class="hint doc-card-meta">上面是上一轮的稿，这一轮还没有新的待确认汇总。</p>` : ""}
     </div>
     ${latest ? `<div class="doc-card-actions"><button type="button" class="btn" data-read="${esc(key)}">看上一版</button></div>` : ""}
@@ -2043,7 +2037,7 @@ async function openItem(id) {
   state.draft = "";
   state.docEdit = null;
   state.readerEdit = false;
-  state.reader = "";
+  state.reader = null;
   state.editingItem = "";
   state.editDraft = null;
   sessionStorage.setItem("forgeCompany.selectedId", id);
@@ -2056,7 +2050,7 @@ function backToBoard() {
   state.readerEdit = false;
   state.editingItem = "";
   state.editDraft = null;
-  state.reader = "";
+  state.reader = null;
   const back = ["overview", "work", "projects", "board"].includes(state.returnView) ? state.returnView : "board";
   showPage(back);
 }
@@ -3484,12 +3478,14 @@ document.addEventListener("click", async (event) => {
     return refreshItemView();
   }
   if (target.dataset.read) {
-    state.reader = target.dataset.read;
+    state.reader = { key: target.dataset.read, outputId: target.dataset.outputId };
     state.readerEdit = false;
-    return renderReader();
+    renderReader();
+    if (target.dataset.outputId) $('#reader .ver-mark[aria-pressed="true"]')?.focus();
+    return;
   }
   if (target.hasAttribute("data-close-reader")) {
-    state.reader = "";
+    state.reader = null;
     state.readerEdit = false;
     state.docEdit = null;
     return renderReader();
@@ -3514,7 +3510,7 @@ document.addEventListener("click", async (event) => {
     if (!latest || latest.status !== "waiting") return toast("没有待确认的产出物可编辑", true);
     state.openDoc = key;
     state.docEdit = { key, body: latest.bodyMd || "" };
-    state.reader = key;
+    state.reader = { key };
     state.readerEdit = true;
     return renderReader();
   }
@@ -4076,7 +4072,7 @@ async function sendComment(presetBody) {
       toast("已按讨论改稿。若还缺图会自动开跑出图；否则请放大阅读后再「确认」进下一步。");
       const key = `${workItemId}:${state.detail?.stepId || ""}`;
       if (state.detail?.stepId) {
-        state.reader = key;
+        state.reader = { key };
         state.readerEdit = false;
       }
     } else if (result?.replies?.length) toast("数字员工已回复，写在下面的记录里。");
@@ -4248,7 +4244,7 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !state.reader) return;
-  state.reader = "";
+  state.reader = null;
   renderReader();
 });
 

@@ -9,6 +9,11 @@ import {
 import type { Database } from "@forge/store";
 import { TriggerStore } from "@forge/workflows";
 
+/** Company loops only set durableRunId; durable automations set both ids. */
+function scheduledAutomationSucceeded(result: AutomationRunRecord): boolean {
+  return result.status === "success" || Boolean(result.workflowInstanceId && result.durableRunId);
+}
+
 export class AutomationSchedulerHost {
   private readonly scheduler: AutomationScheduler;
   private readonly claimStore: ScheduledRunClaimStore;
@@ -52,7 +57,7 @@ export class AutomationSchedulerHost {
         const result = await this.deps.executeAutomation(id, "schedule", {
           occurrenceRef: occurrenceAt,
         });
-        return Boolean(result.workflowInstanceId && result.durableRunId);
+        return scheduledAutomationSucceeded(result);
       },
     );
     await this.scheduler.reload();
@@ -83,7 +88,7 @@ export class AutomationSchedulerHost {
     const result = await this.deps.executeAutomation(id, "schedule", {
       occurrenceRef: auto.nextRunAt,
     });
-    if (result.workflowInstanceId && result.durableRunId) {
+    if (scheduledAutomationSucceeded(result)) {
       this.claimStore.complete(id, auto.nextRunAt);
     } else {
       this.claimStore.abandon(id, auto.nextRunAt);

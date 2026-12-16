@@ -524,12 +524,14 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 .doc-card-meta { margin: 0; font-size: 12px; }
 .doc-card-hint { margin: 2px 0 0; font-size: 12px; color: var(--accent-ink); font-weight: 500; }
 .doc-versions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.doc-card > .doc-versions { margin: 0 14px 12px; }
 .ver-mark {
-  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  display: inline-flex; align-items: center; padding: 2px 8px; border: 0; border-radius: 999px;
   font-size: 11px; font-weight: 500; background: var(--gray-bg); color: var(--muted);
 }
+.ver-mark:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .ver-mark.on { background: var(--amber-bg); color: var(--amber); }
-.reader-versions { margin-top: 8px; }
+.reader-versions { margin-top: 8px; max-height: 20vh; overflow-y: auto; padding: 4px; margin-left: -4px; }
 .doc-card-actions {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 12px;
 }
