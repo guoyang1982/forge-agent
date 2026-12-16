@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -43,6 +44,7 @@ import { ApprovalService, PolicyEngine } from "@forge/policy";
 import { BudgetLedgerService } from "@forge/usage-ledger";
 import { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
 import { clearMcpClientPool } from "@forge/tool-mcp";
+import { createMediaProviderAdapter, MediaTaskService, WorkspaceMediaStorage, type MediaGenerationInput } from "@forge/media";
 import {
   clearProjectPluginCache,
   createForgeRuntime,
@@ -99,13 +101,47 @@ let runtime: ForgeRuntime | null = null;
 
 async function createRuntimeFromCurrentConfig(): Promise<ForgeRuntime> {
   const config = loadConfig();
-  return createForgeRuntime({
+  const runtime = await createForgeRuntime({
     dbPath,
     dataDir: config.daemon.dataDir,
     monorepoRoot,
     skillsDir: defaultSkillsDir(monorepoRoot),
     config,
   });
+  runtime.media = {
+    generate: async (args) => {
+      const current = loadConfig();
+      if (current.model.modality !== "video") throw new Error("当前模型不是视频模型，请先配置视频模型");
+      const adapter = createMediaProviderAdapter(current.model);
+      const storage = new WorkspaceMediaStorage({
+        root: current.daemon.dataDir,
+        registerArtifact: async (artifact) => {
+          const result = await artifacts.register({
+            id: `media-${randomUUID()}`,
+            producerRunId: "runtime-media-generation",
+            mediaType: artifact.mediaType,
+            content: artifact.content,
+            accessScope: {},
+            metadata: artifact.metadata,
+          });
+          return { id: result.id };
+        },
+      });
+      const service = new MediaTaskService(adapter, storage, { maxPolls: 120 });
+      const input: MediaGenerationInput = {
+        prompt: String(args.prompt ?? "").trim(),
+        references: Array.isArray(args.references) ? args.references as MediaGenerationInput["references"] : undefined,
+        durationSeconds: typeof args.durationSeconds === "number" ? args.durationSeconds : undefined,
+        aspectRatio: typeof args.aspectRatio === "string" ? args.aspectRatio : undefined,
+        resolution: typeof args.resolution === "string" ? args.resolution : undefined,
+        audio: typeof args.audio === "boolean" ? args.audio : undefined,
+        providerOptions: args.providerOptions && typeof args.providerOptions === "object" ? args.providerOptions as Record<string, unknown> : undefined,
+      };
+      const result = await service.createAndWait(input, typeof args.idempotencyKey === "string" ? args.idempotencyKey : randomUUID());
+      return JSON.stringify(result);
+    },
+  };
+  return runtime;
 }
 
 function attachPublishRuntime(next: ForgeRuntime): ForgeRuntime {

@@ -10,6 +10,9 @@ export interface PublishExtensionRuntime {
 
 export interface DaemonExtensionContext {
   publish?: PublishExtensionRuntime;
+  media?: {
+    generate(args: Record<string, unknown>): Promise<string>;
+  };
 }
 
 export interface DaemonExtensionTool {

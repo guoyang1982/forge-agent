@@ -76,6 +76,9 @@ export interface ForgeRuntime {
     subject: SubjectRef;
     db: Database;
   };
+  media?: {
+    generate(args: Record<string, unknown>): Promise<string>;
+  };
 }
 
 const projectPluginsByCwd = new Map<string, DiscoveredPlugin[]>();
@@ -316,6 +319,7 @@ export async function prepareRunContext(options: {
   const registry = createBuiltinRegistry();
   registerDaemonExtensionTools(registry, {
     publish: options.runtime.publish,
+    media: options.runtime.media,
   });
   attachToolHooks(registry, {
     bindings: hookBindings,
