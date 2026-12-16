@@ -16,6 +16,12 @@
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
       defaultModel: "qwen3.7-plus",
     },
+    volcengine: {
+      label: "火山方舟（Seedance）",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks",
+      defaultModel: "doubao-seedance-2-5-260628",
+      modality: "video",
+    },
     anthropic: {
       label: "Anthropic (兼容)",
       baseUrl: "https://api.anthropic.com/v1",
@@ -51,6 +57,7 @@
     const p = profile ?? {};
     const enabled = p.enabled !== false;
     const provider = p.provider || "custom";
+    const modality = p.modality || ((provider === "volcengine" || /happywan|seedance|video/i.test(p.name || "")) ? "video" : "text");
     const activeClass = isActive ? " model-profile-card--active" : "";
     const disabledClass = enabled ? "" : " model-profile-card--disabled";
     return `
@@ -79,6 +86,13 @@
           </div>
         </div>
         <div class="field">
+          <label>模型用途</label>
+          <select class="profile-modality-input">
+            <option value="text"${modality === "text" ? " selected" : ""}>文本/视觉对话</option>
+            <option value="video"${modality === "video" ? " selected" : ""}>视频生成（媒体任务）</option>
+          </select>
+        </div>
+        <div class="field">
           <label>API Base URL</label>
           <input type="text" class="profile-baseurl-input" value="${escapeHtml(p.baseUrl || "")}" placeholder="https://..." />
         </div>
@@ -102,6 +116,10 @@
     }
     if (nameEl && preset.defaultModel && !nameEl.value.trim()) {
       nameEl.value = preset.defaultModel;
+    }
+    if (preset.modality) {
+      const modalityEl = card.querySelector(".profile-modality-input");
+      if (modalityEl) modalityEl.value = preset.modality;
     }
   }
 
@@ -205,6 +223,7 @@
       const baseUrl = (card.querySelector(".profile-baseurl-input")?.value || "").trim();
       const apiKey = card.querySelector(".profile-apikey-input")?.value || "";
       const vision = Boolean(card.querySelector(".profile-vision-input")?.checked);
+      const modality = card.querySelector(".profile-modality-input")?.value || "text";
       if (!name) throw new Error(`「${id}」：请填写模型 ID`);
       if (!baseUrl) throw new Error(`「${id}」：请填写 API Base URL`);
       const prev = previousCfg?.profiles?.[card.dataset.profileId || id];
@@ -214,6 +233,7 @@
         baseUrl,
         apiKey,
         name,
+        modality,
       };
       if (!enabled) profiles[id].enabled = false;
       else delete profiles[id].enabled;
@@ -248,6 +268,7 @@
         baseUrl: PROVIDER_PRESETS.dashscope.baseUrl,
         name: PROVIDER_PRESETS.dashscope.defaultModel,
         apiKey: "",
+        modality: "video",
         enabled: true,
       },
       false,

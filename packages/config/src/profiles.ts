@@ -125,6 +125,7 @@ export function resolveProfileModel(
       apiKey,
       options: patch.options ?? existing?.options,
       vision: existing?.vision ?? patch.vision ?? catalogModel?.vision,
+      modality: existing?.modality ?? patch.modality ?? catalogModel?.modality,
     };
   }
 

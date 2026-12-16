@@ -1027,6 +1027,7 @@ const OPERATING_CREW = [
   { title: "增长运营", displayName: "韩舟", modelProfileId: "deepseek" },
   { title: "客户支持", displayName: "叶宁", modelProfileId: "deepseek" },
   { title: "财务合规", displayName: "沈律", modelProfileId: "deepseek" },
+  { title: "视频制作专员", displayName: "映像", modelProfileId: "happywan" },
 ] as const;
 
 const seedingCrew = new Map<string, Promise<void>>();

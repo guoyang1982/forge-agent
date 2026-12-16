@@ -95,6 +95,7 @@ export const OPERATING_DEPARTMENTS = [
   { name: "设计部", match: /设计/ },
   { name: "工程部", match: /工程|研发|开发|技术/ },
   { name: "质量部", match: /质量|测试|审查/ },
+  { name: "法务部", match: /法务|法律|合规/ },
   { name: "运营部", match: /运营|增长|客服|财务|支持/ },
   { name: "总裁办", match: /总裁|总办/ },
 ] as const;
@@ -177,7 +178,7 @@ export const OPERATING_SEATS = [
   },
   {
     title: "财务合规",
-    department: "运营部",
+    department: "法务部",
     charter: "负责预算、合规与风险提示。无付款权、无发布权。",
     talentTemplateId: "support-legal-compliance-checker",
   },
@@ -300,6 +301,19 @@ export class OrganizationService {
         const existing = this.findPositionByTitle(companyId, seat.title);
         // Leave seats where operators put them; only fill missing titles.
         if (existing) {
+          // The canonical legal seat used to be seeded under 运营部. Migrate
+          // that legacy seed only; other operator-customized seat moves remain
+          // untouched.
+          if (seat.title === "财务合规" && existing.departmentId !== department.id) {
+            const currentDepartment = this.db
+              .prepare(`SELECT name FROM company_departments WHERE company_id = ? AND id = ?`)
+              .get(companyId, existing.departmentId) as { name: string } | undefined;
+            if (currentDepartment?.name === "运营部") {
+              this.movePosition(existing, department.id);
+              positions.push({ ...existing, departmentId: department.id });
+              continue;
+            }
+          }
           positions.push(existing);
           continue;
         }
