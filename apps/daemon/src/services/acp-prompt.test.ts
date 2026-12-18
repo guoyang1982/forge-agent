@@ -28,6 +28,14 @@ describe("acp-prompt", () => {
     expect(text).toContain("include its relative path in the final answer");
   });
 
+  it("injects media generation file rules for local videos", () => {
+    const text = expandRunPromptText(request("生成一个本地视频"));
+
+    expect(text).toContain("create a real image or video file in the workspace");
+    expect(text).toContain("include its relative path in the final answer");
+    expect(text).toContain("Do not say a media file was generated unless");
+  });
+
   it("allows external runtimes to use direct Computer Use MCP tools", () => {
     const text = expandRunPromptText(request("打开终端并查看当前状态"));
 
@@ -118,5 +126,29 @@ describe("acp-prompt", () => {
     expect(text).toContain("unattended executor");
     expect(text).toContain("Do not wait for REPL");
     expect(text).toContain("实现已接受的计划");
+  });
+
+  it("steers Cursor company runs to native video and away from media_generate", () => {
+    const text = expandRunPromptText({
+      ...request("做一段武侠对决短视频"),
+      companyWorkItemId: "work_1",
+      runtime: { provider: "cursor", model: "auto" },
+      requestedDaemonTools: ["read_file", "write_file"],
+    });
+    expect(text).toContain("native video generation");
+    expect(text).toContain("Do not call media_generate");
+    expect(text).toContain("minterpolate");
+    expect(text).not.toContain("use media_generate with the mounted Forge video model");
+  });
+
+  it("steers media_generate grants to the mounted Forge video model", () => {
+    const text = expandRunPromptText({
+      ...request("用 Seedance 生成宣传片"),
+      companyWorkItemId: "work_1",
+      runtime: { provider: "forge" },
+      requestedDaemonTools: ["media_generate", "read_file"],
+    });
+    expect(text).toContain("use media_generate with the mounted Forge video model");
+    expect(text).not.toContain("Do not call media_generate / HappyWan / Seedance while this runtime is mounted");
   });
 });

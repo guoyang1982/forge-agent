@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Forge Company</title>
-    <link rel="stylesheet" href="./styles.css?v=lifecycle-71" />
+    <link rel="stylesheet" href="./styles.css?v=lifecycle-73" />
   </head>
   <body>
     <div class="shell">
@@ -22,6 +22,7 @@
           <button class="nav" data-nav="work" type="button"><span>工作</span><small id="navWorkCount"></small></button>
           <button class="nav" data-nav="board" type="button"><span>看板</span><small id="navBoardCount"></small></button>
           <button class="nav" data-nav="projects" type="button"><span>项目</span><small id="navProjectCount"></small></button>
+          <button class="nav" data-nav="gatherings" type="button"><span>聚会</span><small id="navGatheringCount"></small></button>
           <span class="nav-group">公司设置</span>
           <button class="nav" data-nav="organization" type="button"><span>组织</span><small id="navPeopleCount"></small></button>
           <button class="nav" data-nav="publishAccounts" type="button"><span>发布账号</span><small id="navPublishHint"></small></button>
@@ -129,6 +130,10 @@
               <button class="btn primary" type="submit">登记</button>
             </div>
           </form>
+        </section>
+
+        <section class="page hidden" data-page="gatherings">
+          <div class="gather-layout" id="gatheringsPanel" aria-label="数字员工聚会"></div>
         </section>
 
         <section class="page" data-page="overview">
@@ -374,6 +379,15 @@
         </div>
       </form>
     </div>
+    <div id="gatherMinutesModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gatherMinutesTitle">
+      <div class="modal-card gather-minutes-card-modal">
+        <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px">
+          <h2 id="gatherMinutesTitle">聚会纪要</h2>
+          <button type="button" class="btn ghost" data-gather-minutes-close>关闭</button>
+        </div>
+        <div id="gatherMinutesBody" class="gather-minutes-body"></div>
+      </div>
+    </div>
     <dialog id="publishReview" aria-labelledby="publishReviewTitle">
       <form method="dialog">
         <h2 id="publishReviewTitle">确认对外发布</h2>
@@ -392,6 +406,6 @@
     </dialog>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     <script src="./markdown-preview.bundle.js?v=lifecycle-1"></script>
-    <script src="./app.js?v=lifecycle-71"></script>
+    <script src="./app.js?v=lifecycle-78"></script>
   </body>
 </html>

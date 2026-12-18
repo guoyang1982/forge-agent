@@ -6349,6 +6349,39 @@ textarea {
   margin: 0;
 }
 
+.secret-input-wrap {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.secret-input-wrap .profile-apikey-input {
+  min-width: 0;
+}
+
+.secret-reveal-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface);
+  color: var(--muted, #9aa0a6);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.secret-reveal-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.secret-reveal-btn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .model-profiles-actions {
   display: flex;
   gap: 8px;

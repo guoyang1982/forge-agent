@@ -6,6 +6,8 @@ export interface ProviderModel {
   note?: string;
   /** Default multimodal / image support for this model id. */
   vision?: boolean;
+  modality?: "text" | "video";
+  baseUrl?: string;
   defaultOptions?: ModelOptions;
 }
 
@@ -84,6 +86,32 @@ export const MODEL_PROVIDERS: Record<string, ModelProvider> = {
       { id: "qwen-plus", label: "qwen-plus", vision: true },
       { id: "qwen-max", label: "qwen-max", vision: true },
       { id: "qwen-vl-max", label: "qwen-vl-max（视觉）", vision: true },
+      {
+        id: "wanx2.1-t2v-turbo",
+        label: "HappyWan / 万相 2.1 Turbo（文生视频）",
+        modality: "video",
+        baseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      },
+      {
+        id: "wanx2.1-t2v-plus",
+        label: "万相 2.1 Plus（文生视频）",
+        modality: "video",
+        baseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      },
+    ],
+  },
+  volcengine: {
+    id: "volcengine",
+    label: "火山方舟",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks",
+    apiKeyEnv: "VOLCENGINE_API_KEY",
+    defaultModel: "doubao-seedance-2-5-260628",
+    models: [
+      {
+        id: "doubao-seedance-2-5-260628",
+        label: "Seedance 2.5",
+        modality: "video",
+      },
     ],
   },
   "anthropic-deepseek": {
@@ -119,7 +147,7 @@ export function buildModelPatch(
   modelId?: string,
 ): Pick<
   ForgeConfig["model"],
-  "provider" | "baseUrl" | "name" | "options" | "vision"
+  "provider" | "baseUrl" | "name" | "options" | "vision" | "modality"
 > {
   const provider = getProvider(providerId);
   if (!provider) {
@@ -139,10 +167,11 @@ export function buildModelPatch(
   }
   return {
     provider: provider.id,
-    baseUrl: provider.baseUrl,
+    baseUrl: picked.baseUrl ?? provider.baseUrl,
     name: picked.id,
     options: picked.defaultOptions,
     vision: picked.vision,
+    modality: picked.modality,
   };
 }
 
@@ -180,5 +209,6 @@ export function resolveModelFromConfig(
     baseUrl: model.baseUrl || provider.baseUrl,
     options: model.options ?? catalog?.defaultOptions,
     vision: model.vision ?? catalog?.vision,
+    modality: model.modality ?? catalog?.modality,
   };
 }

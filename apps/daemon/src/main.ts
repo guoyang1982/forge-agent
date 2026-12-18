@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -43,6 +44,8 @@ import { ApprovalService, PolicyEngine } from "@forge/policy";
 import { BudgetLedgerService } from "@forge/usage-ledger";
 import { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
 import { clearMcpClientPool } from "@forge/tool-mcp";
+import { createMediaProviderAdapter, MediaTaskService, WorkspaceMediaStorage, type MediaGenerationInput } from "@forge/media";
+import { generateMediaToWorkspace } from "./services/media-generate.js";
 import {
   clearProjectPluginCache,
   createForgeRuntime,
@@ -99,13 +102,31 @@ let runtime: ForgeRuntime | null = null;
 
 async function createRuntimeFromCurrentConfig(): Promise<ForgeRuntime> {
   const config = loadConfig();
-  return createForgeRuntime({
+  const runtime = await createForgeRuntime({
     dbPath,
     dataDir: config.daemon.dataDir,
     monorepoRoot,
     skillsDir: defaultSkillsDir(monorepoRoot),
     config,
   });
+  runtime.media = {
+    generate: async (args) =>
+      generateMediaToWorkspace(args, {
+        dataDir: loadConfig().daemon.dataDir,
+        registerArtifact: async (artifact) => {
+          const result = await artifacts.register({
+            id: `media-${randomUUID()}`,
+            producerRunId: artifact.producerRunId || "runtime-media-generation",
+            mediaType: artifact.mediaType,
+            content: artifact.content,
+            accessScope: artifact.companyId ? { companyId: artifact.companyId } : {},
+            metadata: artifact.metadata,
+          });
+          return { id: result.id };
+        },
+      }),
+  };
+  return runtime;
 }
 
 function attachPublishRuntime(next: ForgeRuntime): ForgeRuntime {
@@ -527,6 +548,13 @@ const context: ForgeDaemonContext = {
       service: publishService,
       subject: publishSubject,
       db: forgeStore.db,
+    },
+    media: {
+      generate: async (args) => {
+        const rt = await getRuntime();
+        if (!rt.media) throw new Error("media_generate is not available");
+        return rt.media.generate(args);
+      },
     },
   },
 };

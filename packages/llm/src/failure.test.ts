@@ -55,6 +55,15 @@ describe("retryDelayMs", () => {
 });
 
 describe("LlmClient retry", () => {
+  it("does not send video models to the chat endpoint", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new LlmClient({ ...config, name: "happywan", modality: "video" });
+    await expect(client.chat({ messages: [{ role: "user", content: "生成视频" }], tools: [] }))
+      .rejects.toThrow(/视频生成模型|media_generate/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("retries a 503 and then succeeds", async () => {
     const fetchMock = vi
       .fn()

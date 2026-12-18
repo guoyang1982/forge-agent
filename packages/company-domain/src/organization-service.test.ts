@@ -83,13 +83,14 @@ describe("OrganizationService", () => {
       "设计师",
       "高保真还原设计师",
       "增长运营",
+      "视频制作专员",
       "客户支持",
       "财务合规",
     ]);
     expect(org.ensureOperatingSeats(company.id).map((position) => position.id))
       .toEqual(first.map((position) => position.id));
     expect(org.tree(company.id).departments.map((department) => department.name))
-      .toEqual(expect.arrayContaining(["产品部", "设计部", "工程部", "质量部", "运营部", "总裁办"]));
+      .toEqual(expect.arrayContaining(["产品部", "设计部", "工程部", "质量部", "法务部", "运营部", "总裁办"]));
     const designSeat = first.find((position) => position.title === "设计师");
     const figmaSeat = first.find((position) => position.title === "高保真还原设计师");
     const designDept = org.tree(company.id).departments.find((department) => department.name === "设计部");

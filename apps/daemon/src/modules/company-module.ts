@@ -20,8 +20,10 @@ import {
   composeReviewPreview,
   decodeReviewPreviewReason,
   encodeReviewPreviewReason,
+  employeeChatRuntime,
   employeeRunRuntime,
   ensureCompanyBudgetAccount,
+  filterDaemonToolsForVideoRoute,
   forgeDraftModelId,
   formatEmployeeRuntime,
   getCompanyBudgetAccountId,
@@ -42,6 +44,7 @@ import {
   StageGateService,
   StageGateCoordinator,
   CommentService,
+  GatheringError,
   LifecycleStore,
   buildEmployeeScorecards,
   employeeAccessDenial,
@@ -82,6 +85,7 @@ import {
 import { getCompanyResearchWorkflowStatus } from "../services/company-workflow-status.js";
 import { researchGateWaitRef, resumeWaitsByRef } from "../services/company-workflow-executors.js";
 import { companyRunAnchorOptions, createLinkedCompanyRun } from "./execution-module.js";
+import { registerGatheringMethods } from "./company-gatherings.js";
 import { buildRoutingPrompt, parseRoutingDecision, parseRoutingPlan } from "../services/company-flow-routing.js";
 import { ensureCursorDraftPrewarm, generateCursorAskDraft } from "../services/cursor-runtime.js";
 import { listRuntimes } from "../services/runtime-service.js";
@@ -650,6 +654,13 @@ export function createCompanyModule(options: {
         context.localPublish.disconnectAccount(id);
         return { ok: true as const };
       });
+      registerGatheringMethods(register, context, {
+        generateDraft: (prompt, modelProfileId) =>
+          options.generateDraft
+            ? options.generateDraft(prompt, modelProfileId)
+            : generateEmployeeDraft(prompt, modelProfileId, { purpose: "discussion", timeoutMs: 180_000 }),
+        employeeCapability: (employee) => employeeCapabilityFor(context, employee as Parameters<typeof employeeCapabilityFor>[1]),
+      });
       register(DAEMON_COMPANY_METHODS.FIGMA_AUTH_STATUS, (params) =>
         figmaAuthStatus(context, companyWorkItemId(context, params)));
       register(DAEMON_COMPANY_METHODS.FIGMA_BEGIN_AUTH, (params) =>
@@ -1027,6 +1038,7 @@ const OPERATING_CREW = [
   { title: "增长运营", displayName: "韩舟", modelProfileId: "deepseek" },
   { title: "客户支持", displayName: "叶宁", modelProfileId: "deepseek" },
   { title: "财务合规", displayName: "沈律", modelProfileId: "deepseek" },
+  { title: "视频制作专员", displayName: "映像", modelProfileId: "happywan" },
 ] as const;
 
 const seedingCrew = new Map<string, Promise<void>>();
@@ -1810,6 +1822,16 @@ async function requestRun(
   const discussion = discussionLines(context, workItemId, 10);
   const acceptedPlan = accepted("plan");
   const ownerDirective = String(options?.ownerDirective || "").trim();
+  const requestedDaemonTools = filterDaemonToolsForVideoRoute(
+    (capability.tools ?? []).filter(
+      (name): name is string => typeof name === "string" && name.trim().length > 0,
+    ),
+    capability.modelProfileId,
+  );
+  const capabilityForRun = {
+    ...capability,
+    tools: requestedDaemonTools,
+  };
   const runMessageInput = {
     workType: item.type,
     title: item.title,
@@ -1818,7 +1840,7 @@ async function requestRun(
     intent: accepted("intent") ?? item.problem,
     spec: accepted("spec") ?? "",
     plan: acceptedPlan ?? (anchor?.kind === "plan" ? anchor.content : ""),
-    capability,
+    capability: capabilityForRun,
     memories,
     ...(flowStep ? { flowStep } : {}),
     ...(discussion.length ? { discussion } : {}),
@@ -1827,11 +1849,9 @@ async function requestRun(
   const runHeadline = buildCompanyRunHeadline(runMessageInput);
   const persona = buildCompanyEmployeePersona({
     displayName: employee?.displayName,
-    capability,
+    capability: capabilityForRun,
   });
-  const requestedDaemonTools = (capability.tools ?? []).filter(
-    (name): name is string => typeof name === "string" && name.trim().length > 0,
-  );
+  const chatRuntime = employeeChatRuntime(capability.modelProfileId);
   const spec = runRequestToRunSpec(
     {
       cwd: workspace.rootPath,
@@ -1843,9 +1863,7 @@ async function requestRun(
       personaExpected: true,
       ...(persona.prompt ? { personaPrompt: persona.prompt } : {}),
       ...(persona.label ? { personaLabel: persona.label } : {}),
-      ...(capability.modelProfileId
-        ? { runtime: employeeRunRuntime(capability.modelProfileId) }
-        : {}),
+      ...(chatRuntime ? { runtime: chatRuntime } : {}),
       ...(requestedDaemonTools.length ? { requestedDaemonTools } : {}),
     },
     { runId: () => randomUUID(), correlationId: () => randomUUID() },
@@ -2962,7 +2980,12 @@ function companyRpcError(error: unknown): RpcFaultError {
   if (error instanceof FlowStepMovedError) {
     return new RpcFaultError(rpcFault("VERSION_CONFLICT", error.message));
   }
-  if (error instanceof FlowError || error instanceof LifecycleRequestError || error instanceof LifecycleError) {
+  if (
+    error instanceof FlowError
+    || error instanceof LifecycleRequestError
+    || error instanceof LifecycleError
+    || error instanceof GatheringError
+  ) {
     return new RpcFaultError(rpcFault("INVALID_REQUEST", error.message));
   }
   if (error instanceof CompanyWorkflowStartError) {

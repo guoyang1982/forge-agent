@@ -34,6 +34,7 @@
     "@forge/usage-ledger": "workspace:*",
     "@forge/extension-hub": "workspace:*",
     "@forge/llm": "workspace:*",
+    "@forge/media": "workspace:*",
     "@forge/marketplace": "workspace:*",
     "@forge/mcp-forge-bridge": "workspace:*",
     "@forge/memory": "workspace:*",

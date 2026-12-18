@@ -1,8 +1,19 @@
+import {
+  isLikelyForgeVideoModelId,
+  videoGenerationRouteGuidance,
+} from "./video-generation-route.js";
+
 /** Skill id that switches UI设计稿 to strict Figma restore mode. */
 export const UI_RESTORE_FIGMA_SKILL = "ui-restore-figma";
 
+export const VIDEO_PRODUCTION_SKILL = "video-production";
+
 export function hasUiRestoreFigmaSkill(skills?: readonly string[] | null): boolean {
   return (skills || []).some((skill) => String(skill || "").trim() === UI_RESTORE_FIGMA_SKILL);
+}
+
+export function hasVideoProductionSkill(skills?: readonly string[] | null): boolean {
+  return (skills || []).some((skill) => String(skill || "").trim() === VIDEO_PRODUCTION_SKILL);
 }
 
 /** True when body already includes an openable Figma URL. */
@@ -111,6 +122,8 @@ export type CompanyRunMessageInput = {
     systemPrompt?: string;
     knowledgeRefs?: string[];
     connectors?: string[];
+    /** Mounted employee model — drives video generation route. */
+    modelProfileId?: string;
   };
   memories?: string[];
   /** Latest discussion on the work item, oldest first, as "author: text" lines. */
@@ -258,6 +271,16 @@ export function buildCompanyRunMessage(input: CompanyRunMessageInput): string {
       "- Allowed after confirm: html_to_figma / generate_figma_design / use_figma from HTML. Forbidden: image+hotspot定稿; Figma before HTML confirm; AI style PNG as delivery.",
       "- Follow skill ui-restore-figma exactly.",
     );
+  }
+  const wantsVideo =
+    hasVideoProductionSkill(capability.skills)
+    || (capability.tools || []).includes("media_generate")
+    || isLikelyForgeVideoModelId(capability.modelProfileId);
+  if (wantsVideo) {
+    const videoGuidance = videoGenerationRouteGuidance(capability.modelProfileId);
+    if (videoGuidance) {
+      sections.push("", videoGuidance);
+    }
   }
   if ((capability.tools || []).length) {
     sections.push(`Tools: ${capability.tools!.join(", ")}`);

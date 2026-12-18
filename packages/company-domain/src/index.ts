@@ -43,6 +43,22 @@ export {
 } from "./organization-service.js";
 export { WorkService } from "./work-service.js";
 export { CommentService, type WorkComment, type WorkCommentKind } from "./comment-service.js";
+export {
+  GATHERING_PLACES,
+  GatheringError,
+  GatheringService,
+  gatheringTopicRelevance,
+  pickNextGatheringSpeaker,
+  scoreGatheringSpeakers,
+  type Gathering,
+  type GatheringSpeakerScore,
+  type GatheringOutcome,
+  type GatheringPlace,
+  type GatheringSpeakerKind,
+  type GatheringStatus,
+  type GatheringTopicMode,
+  type GatheringTurn,
+} from "./gathering-service.js";
 export { buildEmployeeScorecards, type EmployeeScorecard } from "./employee-scorecard.js";
 export {
   employeeAccessDenial,
@@ -110,6 +126,15 @@ export {
   parseEmployeeRuntime,
 } from "./employee-runtime.js";
 export type { EmployeeRuntimeBinding, EmployeeRuntimeProvider } from "./employee-runtime.js";
+export {
+  VIDEO_EMPLOYEE_CHAT_MODEL,
+  employeeChatRuntime,
+  filterDaemonToolsForVideoRoute,
+  isLikelyForgeVideoModelId,
+  resolveVideoGenerationRoute,
+  videoGenerationRouteGuidance,
+} from "./video-generation-route.js";
+export type { VideoGenerationRoute } from "./video-generation-route.js";
 export {
   listRecentEmployeeMemories,
   practiceNote,

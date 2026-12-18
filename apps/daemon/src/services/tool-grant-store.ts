@@ -8,6 +8,8 @@ export interface ToolGrantRecord {
   expiresAtMs: number;
   runId?: string;
   sessionId?: string;
+  /** Trusted workspace cwd for this grant (e.g. media_generate output root). */
+  cwd?: string;
 }
 
 const DEFAULT_EXPIRES_IN_MS = 3_600_000;
@@ -32,6 +34,7 @@ export class ToolGrantStore {
     expiresInMs?: unknown;
     runId?: string;
     sessionId?: string;
+    cwd?: string;
     nowMs?: number;
   }): ToolGrantRecord {
     const nowMs = input.nowMs ?? Date.now();
@@ -65,6 +68,7 @@ export class ToolGrantStore {
 
     const catalogNames = new Set(listDaemonExtensionTools().map((t) => t.name));
     const allowedTools = input.allowedTools.filter((name) => catalogNames.has(name));
+    const cwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
     const record: ToolGrantRecord = {
       grantId: randomUUID(),
       token: randomUUID(),
@@ -72,6 +76,7 @@ export class ToolGrantStore {
       expiresAtMs: nowMs + expiresInMs,
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
     };
     this.byToken.set(record.token, record);
     this.byId.set(record.grantId, record);

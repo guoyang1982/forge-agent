@@ -82,8 +82,8 @@ describe("company renderer guardrails", () => {
     expect(css).toMatch(/--bg:\s*#f6f7f9/i);
   });
 
-  it("lays out the board, item workbench, overview, projects, organization and flow settings", () => {
-    for (const page of ["board", "overview", "projects", "organization", "publishAccounts", "flows"]) {
+  it("lays out the board, item workbench, overview, projects, organization, gatherings and flow settings", () => {
+    for (const page of ["board", "overview", "projects", "organization", "publishAccounts", "flows", "gatherings"]) {
       expect(markup).toMatch(new RegExp(`data-page="${page}"`));
       expect(markup).toMatch(new RegExp(`data-nav="${page}"`));
     }

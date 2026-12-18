@@ -12,9 +12,17 @@
       defaultModel: "deepseek-v4-flash",
     },
     dashscope: {
-      label: "阿里云 DashScope",
+      label: "阿里云 DashScope（文本 / HappyWan 视频）",
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
       defaultModel: "qwen3.7-plus",
+      happyWanBaseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      happyWanModel: "wanx2.1-t2v-turbo",
+    },
+    volcengine: {
+      label: "火山方舟（Seedance）",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks",
+      defaultModel: "doubao-seedance-2-5-260628",
+      modality: "video",
     },
     anthropic: {
       label: "Anthropic (兼容)",
@@ -51,6 +59,7 @@
     const p = profile ?? {};
     const enabled = p.enabled !== false;
     const provider = p.provider || "custom";
+    const modality = p.modality || ((provider === "volcengine" || /happywan|seedance|video/i.test(p.name || "")) ? "video" : "text");
     const activeClass = isActive ? " model-profile-card--active" : "";
     const disabledClass = enabled ? "" : " model-profile-card--disabled";
     return `
@@ -79,12 +88,22 @@
           </div>
         </div>
         <div class="field">
+          <label>模型用途</label>
+          <select class="profile-modality-input">
+            <option value="text"${modality === "text" ? " selected" : ""}>文本/视觉对话</option>
+            <option value="video"${modality === "video" ? " selected" : ""}>视频生成（媒体任务）</option>
+          </select>
+        </div>
+        <div class="field">
           <label>API Base URL</label>
           <input type="text" class="profile-baseurl-input" value="${escapeHtml(p.baseUrl || "")}" placeholder="https://..." />
         </div>
         <div class="field">
           <label>API Key</label>
-          <input type="password" class="profile-apikey-input" value="${escapeHtml(p.apiKey || "")}" placeholder="sk-..." autocomplete="off" />
+          <div class="secret-input-wrap">
+            <input type="password" class="profile-apikey-input" value="${escapeHtml(p.apiKey || "")}" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+            <button type="button" class="secret-reveal-btn" aria-label="显示 API Key" title="显示/隐藏" aria-pressed="false">显示</button>
+          </div>
         </div>
         <label class="toggle">
           <input type="checkbox" class="profile-vision-input" ${p.vision ? "checked" : ""} />
@@ -103,9 +122,43 @@
     if (nameEl && preset.defaultModel && !nameEl.value.trim()) {
       nameEl.value = preset.defaultModel;
     }
+    if (preset.modality) {
+      const modalityEl = card.querySelector(".profile-modality-input");
+      if (modalityEl) modalityEl.value = preset.modality;
+    }
+  }
+
+  function bindSecretReveal(card) {
+    const input = card.querySelector(".profile-apikey-input");
+    const btn = card.querySelector(".secret-reveal-btn");
+    if (!input || !btn || btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "隐藏" : "显示";
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      btn.setAttribute("aria-label", show ? "隐藏 API Key" : "显示 API Key");
+    });
+  }
+
+  function findDashscopeApiKey(cfg, listEl) {
+    const fromCfg = cfg?.profiles?.dashscope?.apiKey
+      || Object.values(cfg?.profiles || {}).find((p) => p?.provider === "dashscope" && p?.apiKey)?.apiKey
+      || "";
+    if (fromCfg) return fromCfg;
+    if (!listEl) return "";
+    for (const card of listEl.querySelectorAll(".model-profile-card")) {
+      const provider = card.querySelector(".profile-provider-input")?.value;
+      const id = (card.querySelector(".profile-id-input")?.value || "").trim();
+      const key = card.querySelector(".profile-apikey-input")?.value || "";
+      if (key && (provider === "dashscope" || id === "dashscope")) return key;
+    }
+    return "";
   }
 
   function bindCardEvents(card, listEl, getActiveId) {
+    bindSecretReveal(card);
     const providerSel = card.querySelector(".profile-provider-input");
     providerSel?.addEventListener("change", () => {
       const pid = providerSel.value;
@@ -205,6 +258,7 @@
       const baseUrl = (card.querySelector(".profile-baseurl-input")?.value || "").trim();
       const apiKey = card.querySelector(".profile-apikey-input")?.value || "";
       const vision = Boolean(card.querySelector(".profile-vision-input")?.checked);
+      const modality = card.querySelector(".profile-modality-input")?.value || "text";
       if (!name) throw new Error(`「${id}」：请填写模型 ID`);
       if (!baseUrl) throw new Error(`「${id}」：请填写 API Base URL`);
       const prev = previousCfg?.profiles?.[card.dataset.profileId || id];
@@ -214,6 +268,7 @@
         baseUrl,
         apiKey,
         name,
+        modality,
       };
       if (!enabled) profiles[id].enabled = false;
       else delete profiles[id].enabled;
@@ -248,6 +303,7 @@
         baseUrl: PROVIDER_PRESETS.dashscope.baseUrl,
         name: PROVIDER_PRESETS.dashscope.defaultModel,
         apiKey: "",
+        modality: "text",
         enabled: true,
       },
       false,
@@ -258,10 +314,28 @@
     card.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 
+  function addPresetProfileCard(listEl, cfg, presetId) {
+    const preset = presetId === "seedance"
+      ? { id: "seedance", provider: "volcengine", name: PROVIDER_PRESETS.volcengine.defaultModel, baseUrl: PROVIDER_PRESETS.volcengine.baseUrl }
+      : { id: "happywan", provider: "dashscope", name: PROVIDER_PRESETS.dashscope.happyWanModel, baseUrl: PROVIDER_PRESETS.dashscope.happyWanBaseUrl };
+    const existing = new Set([...listEl.querySelectorAll(".profile-id-input")].map((input) => input.value.trim()));
+    let id = preset.id;
+    let suffix = 2;
+    while (existing.has(id)) id = `${preset.id}-${suffix++}`;
+    const apiKey = preset.provider === "dashscope" ? findDashscopeApiKey(cfg, listEl) : "";
+    const wrap = document.createElement("div");
+    wrap.innerHTML = profileCardHtml(id, { provider: preset.provider, name: preset.name, baseUrl: preset.baseUrl, apiKey, modality: "video", enabled: true }, false);
+    const card = wrap.firstElementChild;
+    listEl.appendChild(card);
+    bindCardEvents(card, listEl, () => cfg?.activeProfile);
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
   window.ForgeModelProfilesUI = {
     renderModelProfilesList,
     collectProfilesFromList,
     addEmptyProfileCard,
+    addPresetProfileCard,
     refreshActiveBadges,
   };
 })();
