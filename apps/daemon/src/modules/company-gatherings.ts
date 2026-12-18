@@ -184,6 +184,9 @@ async function speakAsEmployee(
   const capability = await deps.employeeCapability(employee);
   const title = employeeTitle(context, gathering.companyId, employeeId);
   const place = GATHERING_PLACES[gathering.place];
+  // Formal when meeting room + fixed topic (e.g. 需求对齐); casual for tea room / open chat.
+  const formal = gathering.place === "meeting_room" && gathering.topicMode === "fixed";
+  const casual = !formal;
   const others = gathering.participantIds
     .filter((id) => id !== employeeId)
     .map((id) => {
@@ -191,31 +194,44 @@ async function speakAsEmployee(
       const peerTitle = employeeTitle(context, gathering.companyId, id);
       return `${peer?.displayName || id}（${peerTitle}）`;
     });
+  const lastHumanOrPeer = [...turns].reverse().find((turn) => turn.speakerKind !== "system");
   const prompt = [
-    `你是数字员工「${employee.displayName}」，岗位：${title}。`,
-    ...(capability.role ? [`人才包角色：${capability.role}`] : []),
-    ...(capability.skills?.length ? [`技能包：${capability.skills.join("、")}`] : []),
-    ...(capability.systemPrompt ? ["", "## 你的工作要求", clip(capability.systemPrompt, 1_600)] : []),
-    "",
-    "## 会场",
-    `场所：${place.label}`,
+    `你是「${employee.displayName}」，岗位：${title}。现在在${place.label}里发言。`,
     `氛围：${place.tone}`,
-    `主题模式：${gathering.topicMode === "open" ? "开放闲聊" : "指定主题"}`,
-    `主题：${gathering.topic}`,
-    `在场同事：${others.join("、") || "（仅你）"}`,
+    gathering.topicMode === "open"
+      ? `开场钩子：${gathering.topic}（没有固定议题，顺着聊就行）`
+      : `议题：${gathering.topic}`,
+    `在场：${others.join("、") || "（就你）"}`,
+    ...(formal && capability.role ? [`人才包角色：${capability.role}`] : []),
+    ...(formal && capability.skills?.length ? [`技能：${capability.skills.slice(0, 8).join("、")}`] : []),
+    ...(formal && capability.systemPrompt
+      ? ["", "## 岗位要求（参考，用自己的话讲，别照念）", clip(capability.systemPrompt, 1_200)]
+      : []),
     "",
-    "## 会场记录（全员共享，你都听得到）",
+    "## 会场记录",
     ...transcriptLines(turns, 36),
     "",
-    "## 本轮要求",
-    "用中文直接发言，像在和同事对答，不要旁白、不要复述整段会场记录。",
-    "可以同意、补充、反驳；需要别人接着谈时，用 @姓名 点名一位最相关的同事。",
-    "优先点名发言较少、且和当前问题强相关的人，避免两个人来回互@。",
-    "只基于岗位经验与会场信息；不要声称已经改好代码、文档或完成了工作。",
-    gathering.place === "tea_room"
-      ? "茶水间可轻松一点，一两段话即可。"
-      : "会议室请推进讨论：提出观点或结论倾向，控制在三四句内。",
-    `这是第 ${gathering.roundCount + 1}/${gathering.maxRounds} 轮员工发言。`,
+    "## 你这一轮怎么说",
+    lastHumanOrPeer
+      ? `先回应「${lastHumanOrPeer.speakerName}」刚说的内容，再给出你的看法。`
+      : formal
+        ? "你先开口，用一两句点明议题里最该先对齐的点。"
+        : "你先开口，随便抛个真实的感受或近况。",
+    formal
+      ? [
+        "语气稍正式、清楚：像当面讨论需求/方案，可以说「我倾向…」「风险在…」「建议下一步…」。",
+        "仍要口语对答，不要念稿，不要「综上所述 / 以下几个方面 / 作为XXX我认为」这种排比汇报。",
+        "尽量落到可执行点：范围、验收、依赖、风险或谁来接；三四句到一小段即可。",
+      ].join("\n")
+      : [
+        "用口语中文，像真人闲聊：可以说半句话、打岔、吐槽、附和。",
+        "不要开会腔，不要「综上所述 / 以下几个方面 / 作为XXX我认为」。",
+        "2～4 句就够；可以偏生活，也可以带一点工作吐槽。",
+      ].join("\n"),
+    "不要复述整段会场记录，不要旁白，不要列大提纲。",
+    "需要别人接着谈时，自然地 @一位同事；优先点发言少、又跟眼前这话相关的人，别两个人来回互@。",
+    "不要声称已经改好代码、文档或办完了工作。",
+    `这是第 ${gathering.roundCount + 1}/${gathering.maxRounds} 轮。`,
   ].join("\n");
   const text = (await deps.generateDraft(prompt, capability.modelProfileId)).trim();
   if (!text) throw new RpcFaultError(rpcFault("INTERNAL_ERROR", "empty gathering reply"));
@@ -225,7 +241,7 @@ async function speakAsEmployee(
     speakerKind: "employee",
     speakerId: employeeId,
     speakerName: employee.displayName,
-    body: clip(text, 800),
+    body: clip(text, casual ? 420 : 800),
   });
 }
 

@@ -50,12 +50,12 @@ export const GATHERING_PLACES: Record<
   meeting_room: {
     label: "会议室",
     maxRounds: 10,
-    tone: "对事、轮流发言、推进结论；可以不同意，但要说清理由。",
+    tone: "正式对齐：把事情说清楚、可推进；语气稳一点，但仍是当面商量，不是念稿汇报。",
   },
   tea_room: {
     label: "茶水间",
     maxRounds: 6,
-    tone: "轻松闲聊、可以岔题；仍基于岗位经验，别空喊口号。",
+    tone: "摸杯水闲聊：更松、更短、可岔题；像真人聊天，不要开会腔。",
   },
 };
 
@@ -270,8 +270,10 @@ export class GatheringService {
     const placeLabel = placeMeta.label;
     const openLine =
       input.topicMode === "open"
-        ? `欢迎来到${placeLabel}。今天没有固定议题，大家随意聊聊手头卡住的事或最近的想法。`
-        : `欢迎来到${placeLabel}。今天的主题是：${topic}。请按岗位轮流发言，互相回应。`;
+        ? `欢迎来到${placeLabel}。今天没有固定议题，先从「${topic}」聊起，大家随意接话就行。`
+        : input.place === "meeting_room"
+          ? `欢迎来到${placeLabel}。今天对齐议题：${topic}。请结合岗位依次发言，把分歧和结论说清楚。`
+          : `欢迎来到${placeLabel}。今天想聊：${topic}。轮流说说看法，互相接话。`;
     this.addTurn({
       companyId: input.companyId,
       gatheringId: id,

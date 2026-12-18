@@ -67,6 +67,22 @@ describe("GatheringService", () => {
     expect(turns[0]?.body).toContain("窗格最大化");
   });
 
+  it("puts the open-topic hook into the opening line", () => {
+    const f = fixture();
+    const gathering = f.gatherings.create({
+      companyId: f.company.id,
+      place: "tea_room",
+      topicMode: "open",
+      topic: "闲聊下",
+      hostKind: "human",
+      hostId: "ceo",
+      participantIds: [f.lin.id, f.su.id],
+    });
+    const opening = f.gatherings.turns(f.company.id, gathering.id)[0];
+    expect(opening?.body).toContain("闲聊下");
+    expect(opening?.body).toContain("茶水间");
+  });
+
   it("keeps a shared transcript and stops at max rounds", () => {
     const f = fixture();
     const gathering = f.gatherings.create({

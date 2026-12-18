@@ -57,8 +57,8 @@ const METHODS = {
 };
 
 const GATHER_PLACES = {
-  meeting_room: { label: "会议室", hint: "对事、要结论" },
-  tea_room: { label: "茶水间", hint: "轻松、可闲聊" },
+  meeting_room: { label: "会议室", hint: "正式对齐、谈需求" },
+  tea_room: { label: "茶水间", hint: "轻松闲聊" },
 };
 const GATHER_STATUS = { live: "进行中", paused: "已暂停", done: "已结束" };
 
