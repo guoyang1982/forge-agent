@@ -6,8 +6,11 @@ describe("media extension tool", () => {
     const generate = vi.fn(async () => JSON.stringify({ status: "succeeded", artifactId: "a1" }));
     const tool = getDaemonExtensionTool("media_generate");
     expect(tool?.isAvailable({ media: { generate } })).toBe(true);
-    await expect(tool?.execute({ prompt: "一只猫" }, { media: { generate } }))
+    expect(tool?.parameters).toMatchObject({
+      properties: expect.objectContaining({ modelProfileId: expect.any(Object) }),
+    });
+    await expect(tool?.execute({ prompt: "一只猫", modelProfileId: "happywan" }, { media: { generate } }))
       .resolves.toContain("artifactId");
-    expect(generate).toHaveBeenCalledWith({ prompt: "一只猫" });
+    expect(generate).toHaveBeenCalledWith({ prompt: "一只猫", modelProfileId: "happywan" });
   });
 });

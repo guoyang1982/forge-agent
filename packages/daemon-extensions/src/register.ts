@@ -15,7 +15,19 @@ export function registerDaemonExtensionTools(
         description: tool.description,
         parameters: tool.parameters,
       },
-      async (args) => tool.execute(args, ctx),
+      async (args, toolCtx) => {
+        // Never trust model-supplied workspace paths; bind to the active run cwd.
+        const safeArgs = { ...args };
+        delete safeArgs.workspaceRoot;
+        delete safeArgs.cwd;
+        return tool.execute(
+          {
+            ...safeArgs,
+            workspaceRoot: toolCtx.guard.cwdPath,
+          },
+          ctx,
+        );
+      },
     );
     n++;
   }

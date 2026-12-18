@@ -5,7 +5,7 @@ describe("createMediaProviderAdapter", () => {
   it("maps configured video profiles to direct provider adapters", () => {
     expect(createMediaProviderAdapter({
       provider: "dashscope",
-      name: "happywan",
+      name: "wanx2.1-t2v-turbo",
       apiKey: "secret",
       modality: "video",
     }).provider).toBe("aliyun");

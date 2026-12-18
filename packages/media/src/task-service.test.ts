@@ -39,12 +39,16 @@ describe("MediaTaskService", () => {
     expect(mediaStorage.saveFromUrl).toHaveBeenCalledTimes(1);
   });
 
-  it("does not expose a result when the provider fails", async () => {
+  it("surfaces safe provider failure reasons without exposing assets", async () => {
     const adapter: MediaProviderAdapter = {
       provider: "test",
       model: "test-video",
       submit: async () => ({ id: "task-fail", status: "queued" }),
-      getStatus: async () => ({ id: "task-fail", status: "failed", error: "provider secret should not matter" }),
+      getStatus: async () => ({
+        id: "task-fail",
+        status: "failed",
+        error: "InvalidParameter: duration customization is not supported",
+      }),
     };
     const service = new MediaTaskService(adapter, storage(), { pollIntervalMs: 0 });
 
@@ -52,19 +56,19 @@ describe("MediaTaskService", () => {
 
     expect(result.status).toBe("failed");
     expect(result.asset).toBeUndefined();
-    expect(result.error).toBe("provider request failed");
+    expect(result.error).toContain("duration customization is not supported");
   });
 
-  it("redacts provider and storage errors", async () => {
+  it("redacts credential-looking provider errors", async () => {
     const adapter: MediaProviderAdapter = {
       provider: "test",
       model: "test-video",
-      submit: vi.fn(async () => { throw new Error("secret provider payload"); }),
+      submit: vi.fn(async () => { throw new Error("Authorization: Bearer sk-secretvalue"); }),
       getStatus: vi.fn(),
     };
     const result = await new MediaTaskService(adapter, storage(), { pollIntervalMs: 0 })
       .createAndWait({ prompt: "test" }, "error");
     expect(result).toMatchObject({ status: "failed", error: "provider request failed" });
-    expect(JSON.stringify(result)).not.toContain("secret provider payload");
+    expect(JSON.stringify(result)).not.toContain("sk-secretvalue");
   });
 });

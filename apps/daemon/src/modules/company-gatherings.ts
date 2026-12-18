@@ -1,0 +1,557 @@
+import {
+  GATHERING_PLACES,
+  GatheringError,
+  GatheringService,
+  pickNextGatheringSpeaker,
+  type Gathering,
+  type GatheringOutcome,
+  type GatheringPlace,
+  type GatheringTopicMode,
+  type GatheringTurn,
+} from "@forge/company-domain";
+import { DAEMON_COMPANY_METHODS, rpcFault } from "@forge/protocol";
+import { RpcFaultError } from "../host/router.js";
+import type { ForgeDaemonContext } from "./context.js";
+
+type Params = Record<string, unknown>;
+
+type EmployeeCapability = {
+  role?: string;
+  skills?: string[];
+  systemPrompt?: string;
+  modelProfileId?: string;
+};
+
+export type GatheringModuleDeps = {
+  generateDraft: (prompt: string, modelProfileId?: string) => Promise<string>;
+  employeeCapability: (
+    employee: {
+      id?: string;
+      companyId?: string;
+      displayName?: string;
+      positionId?: string;
+      profile?: unknown;
+    } | null | undefined,
+  ) => Promise<EmployeeCapability>;
+};
+
+type Register = (method: string, handler: (params: Params) => unknown) => void;
+
+const HUMAN_HOST = "ceo";
+const MAX_TICK_BATCH = 5;
+
+function gatherings(context: ForgeDaemonContext): GatheringService {
+  return new GatheringService(context.store.db, { now: () => new Date().toISOString() });
+}
+
+function companyIdParam(params: Params): string {
+  const value = params.companyId;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "companyId is required"));
+  }
+  return value.trim();
+}
+
+function stringParam(params: Params, name: string): string {
+  const value = params[name];
+  if (typeof value !== "string" || !value.trim()) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", `${name} is required`));
+  }
+  return value.trim();
+}
+
+function optionalStringParam(params: Params, name: string): string | undefined {
+  const value = params[name];
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", `${name} must be a string`));
+  }
+  return value.trim();
+}
+
+function placeParam(params: Params): GatheringPlace {
+  const place = stringParam(params, "place");
+  if (place !== "meeting_room" && place !== "tea_room") {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "place must be meeting_room or tea_room"));
+  }
+  return place;
+}
+
+function topicModeParam(params: Params): GatheringTopicMode {
+  const mode = stringParam(params, "topicMode");
+  if (mode !== "fixed" && mode !== "open") {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "topicMode must be fixed or open"));
+  }
+  return mode;
+}
+
+function participantIdsParam(params: Params): string[] {
+  const raw = params.participantIds;
+  if (!Array.isArray(raw)) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "participantIds must be an array"));
+  }
+  return raw.map((id) => String(id || "").trim()).filter(Boolean);
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function wrapGatheringError(error: unknown): never {
+  if (error instanceof GatheringError) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", error.message));
+  }
+  throw error;
+}
+
+function employeeNames(
+  context: ForgeDaemonContext,
+  companyId: string,
+  participantIds: string[],
+): Record<string, string> {
+  const tree = context.company.org.tree(companyId);
+  const map: Record<string, string> = {};
+  for (const id of participantIds) {
+    const employee = tree.employees.find((entry) => entry.id === id);
+    map[id] = employee?.displayName || id;
+  }
+  return map;
+}
+
+function employeeTitles(
+  context: ForgeDaemonContext,
+  companyId: string,
+  participantIds: string[],
+): Record<string, string> {
+  const tree = context.company.org.tree(companyId);
+  const map: Record<string, string> = {};
+  for (const id of participantIds) {
+    map[id] = employeeTitle(context, companyId, id);
+  }
+  return map;
+}
+
+function employeeTitle(
+  context: ForgeDaemonContext,
+  companyId: string,
+  employeeId: string,
+): string {
+  const tree = context.company.org.tree(companyId);
+  const employee = tree.employees.find((entry) => entry.id === employeeId);
+  const position = tree.positions.find((entry) => entry.id === employee?.positionId);
+  return position?.title || "员工";
+}
+
+function transcriptLines(turns: GatheringTurn[], limit = 40): string[] {
+  return turns.slice(-limit).map((turn) => {
+    const tag =
+      turn.speakerKind === "system"
+        ? "会场"
+        : turn.speakerKind === "human"
+          ? "主持人"
+          : turn.speakerName;
+    return `${tag}：${turn.body}`;
+  });
+}
+
+function view(gathering: Gathering, turns: GatheringTurn[]) {
+  const place = GATHERING_PLACES[gathering.place];
+  return {
+    gathering: {
+      ...gathering,
+      placeLabel: place.label,
+      placeTone: place.tone,
+    },
+    turns,
+  };
+}
+
+async function speakAsEmployee(
+  context: ForgeDaemonContext,
+  deps: GatheringModuleDeps,
+  gathering: Gathering,
+  turns: GatheringTurn[],
+  employeeId: string,
+): Promise<GatheringTurn> {
+  const tree = context.company.org.tree(gathering.companyId);
+  const employee = tree.employees.find((entry) => entry.id === employeeId);
+  if (!employee || employee.status !== "active") {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "speaker is not an active employee"));
+  }
+  if (!gathering.participantIds.includes(employeeId)) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "speaker is not in this gathering"));
+  }
+  const capability = await deps.employeeCapability(employee);
+  const title = employeeTitle(context, gathering.companyId, employeeId);
+  const place = GATHERING_PLACES[gathering.place];
+  const others = gathering.participantIds
+    .filter((id) => id !== employeeId)
+    .map((id) => {
+      const peer = tree.employees.find((entry) => entry.id === id);
+      const peerTitle = employeeTitle(context, gathering.companyId, id);
+      return `${peer?.displayName || id}（${peerTitle}）`;
+    });
+  const prompt = [
+    `你是数字员工「${employee.displayName}」，岗位：${title}。`,
+    ...(capability.role ? [`人才包角色：${capability.role}`] : []),
+    ...(capability.skills?.length ? [`技能包：${capability.skills.join("、")}`] : []),
+    ...(capability.systemPrompt ? ["", "## 你的工作要求", clip(capability.systemPrompt, 1_600)] : []),
+    "",
+    "## 会场",
+    `场所：${place.label}`,
+    `氛围：${place.tone}`,
+    `主题模式：${gathering.topicMode === "open" ? "开放闲聊" : "指定主题"}`,
+    `主题：${gathering.topic}`,
+    `在场同事：${others.join("、") || "（仅你）"}`,
+    "",
+    "## 会场记录（全员共享，你都听得到）",
+    ...transcriptLines(turns, 36),
+    "",
+    "## 本轮要求",
+    "用中文直接发言，像在和同事对答，不要旁白、不要复述整段会场记录。",
+    "可以同意、补充、反驳；需要别人接着谈时，用 @姓名 点名一位最相关的同事。",
+    "优先点名发言较少、且和当前问题强相关的人，避免两个人来回互@。",
+    "只基于岗位经验与会场信息；不要声称已经改好代码、文档或完成了工作。",
+    gathering.place === "tea_room"
+      ? "茶水间可轻松一点，一两段话即可。"
+      : "会议室请推进讨论：提出观点或结论倾向，控制在三四句内。",
+    `这是第 ${gathering.roundCount + 1}/${gathering.maxRounds} 轮员工发言。`,
+  ].join("\n");
+  const text = (await deps.generateDraft(prompt, capability.modelProfileId)).trim();
+  if (!text) throw new RpcFaultError(rpcFault("INTERNAL_ERROR", "empty gathering reply"));
+  return gatherings(context).addTurn({
+    companyId: gathering.companyId,
+    gatheringId: gathering.id,
+    speakerKind: "employee",
+    speakerId: employeeId,
+    speakerName: employee.displayName,
+    body: clip(text, 800),
+  });
+}
+
+function parseOutcomeJson(raw: string): GatheringOutcome | null {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced?.[1] || raw).trim();
+  try {
+    const parsed = JSON.parse(candidate) as Partial<GatheringOutcome>;
+    const summary = String(parsed.summary || "").trim();
+    if (!summary) return null;
+    return {
+      summary,
+      agreements: Array.isArray(parsed.agreements)
+        ? parsed.agreements.map((item) => String(item || "").trim()).filter(Boolean)
+        : [],
+      openQuestions: Array.isArray(parsed.openQuestions)
+        ? parsed.openQuestions.map((item) => String(item || "").trim()).filter(Boolean)
+        : [],
+      suggestedActions: Array.isArray(parsed.suggestedActions)
+        ? parsed.suggestedActions.map((item) => String(item || "").trim()).filter(Boolean)
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function concludeGathering(
+  context: ForgeDaemonContext,
+  deps: GatheringModuleDeps,
+  gathering: Gathering,
+  turns: GatheringTurn[],
+): Promise<Gathering> {
+  const place = GATHERING_PLACES[gathering.place];
+  const prompt = [
+    "你是数字公司的会场书记。请根据共享会场记录整理结论。",
+    `场所：${place.label}`,
+    `主题：${gathering.topic}`,
+    "",
+    "## 会场记录",
+    ...transcriptLines(turns, 60),
+    "",
+    "只输出一个 JSON 对象，不要其它文字：",
+    '{"summary":"一段话总结","agreements":["共识"],"openQuestions":["未决"],"suggestedActions":["可执行建议"]}',
+  ].join("\n");
+  let outcome: GatheringOutcome | null = null;
+  try {
+    const draft = await deps.generateDraft(prompt);
+    outcome = parseOutcomeJson(draft);
+  } catch {
+    outcome = null;
+  }
+  if (!outcome) {
+    const lastEmployee = [...turns].reverse().find((turn) => turn.speakerKind === "employee");
+    outcome = {
+      summary: lastEmployee
+        ? `讨论暂告一段落。最后发言：${lastEmployee.speakerName}说「${clip(lastEmployee.body, 120)}」。`
+        : `「${gathering.topic}」讨论已结束，尚未形成明确共识。`,
+      agreements: [],
+      openQuestions: gathering.topicMode === "open" ? ["是否需要定一个正式议题再开会议室？"] : [],
+      suggestedActions: [],
+    };
+  }
+  return gatherings(context).setOutcome(gathering.companyId, gathering.id, outcome);
+}
+
+/** Soft-fail model errors so the room can pass the mic. */
+function speakSkipHint(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/余额不足|Insufficient Balance|\b402\b/i.test(message)) {
+    return "模型余额不足，先休息一下";
+  }
+  if (/abort|timeout|超时/i.test(message)) return "响应超时，先跳过";
+  if (/rate limit|\b429\b|繁忙|quota|配额/i.test(message)) return "模型正忙，先休息一下";
+  if (/empty gathering reply/i.test(message)) return "这轮没组织好词，先跳过";
+  if (/DaemonRpcError|模型|API|provider|LLM|forge model/i.test(message)) {
+    return "暂时发不出言，先休息一下";
+  }
+  return null;
+}
+
+async function tickOnce(
+  context: ForgeDaemonContext,
+  deps: GatheringModuleDeps,
+  companyId: string,
+  gatheringId: string,
+  preferId?: string,
+): Promise<{ gathering: Gathering; turns: GatheringTurn[]; turn: GatheringTurn; spoke: boolean }> {
+  const service = gatherings(context);
+  let gathering = service.get(companyId, gatheringId);
+  if (gathering.status === "done") {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "gathering is done"));
+  }
+  if (gathering.status === "paused") {
+    gathering = service.setStatus(companyId, gatheringId, "live");
+  }
+  if (gathering.roundCount >= gathering.maxRounds) {
+    const turns = service.turns(companyId, gatheringId);
+    // Soft stop: do not surprise-summarize; host can click 叫停并出纪要.
+    if (gathering.status === "live") {
+      const note = service.addTurn({
+        companyId,
+        gatheringId,
+        speakerKind: "system",
+        speakerId: "system",
+        speakerName: "会场",
+        body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里，点「叫停并出纪要」再生成纪要。`,
+        bumpRound: false,
+      });
+      gathering = service.setStatus(companyId, gatheringId, "paused");
+      return {
+        gathering,
+        turns: service.turns(companyId, gatheringId),
+        turn: note,
+        spoke: false,
+      };
+    }
+    return {
+      gathering,
+      turns,
+      turn: turns[turns.length - 1]!,
+      spoke: false,
+    };
+  }
+
+  const skipped = new Set<string>();
+  let want = preferId;
+  let lastSkip: GatheringTurn | null = null;
+
+  while (skipped.size < gathering.participantIds.length) {
+    let turns = service.turns(companyId, gatheringId);
+    gathering = service.get(companyId, gatheringId);
+    const nameById = employeeNames(context, companyId, gathering.participantIds);
+    const titleById = employeeTitles(context, companyId, gathering.participantIds);
+    const speakerId = pickNextGatheringSpeaker({
+      participantIds: gathering.participantIds,
+      nameById,
+      titleById,
+      turns,
+      preferId: want,
+      excludeIds: [...skipped],
+    });
+    want = undefined;
+    if (!speakerId) break;
+
+    try {
+      const turn = await speakAsEmployee(context, deps, gathering, turns, speakerId);
+      gathering = service.get(companyId, gatheringId);
+      let nextTurns = service.turns(companyId, gatheringId);
+      if (gathering.roundCount >= gathering.maxRounds && gathering.status === "live") {
+        const capNote = service.addTurn({
+          companyId,
+          gatheringId,
+          speakerKind: "system",
+          speakerId: "system",
+          speakerName: "会场",
+          body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里，点「叫停并出纪要」再生成纪要。`,
+          bumpRound: false,
+        });
+        gathering = service.setStatus(companyId, gatheringId, "paused");
+        nextTurns = service.turns(companyId, gatheringId);
+        return { gathering, turns: nextTurns, turn: capNote, spoke: true };
+      }
+      return { gathering, turns: nextTurns, turn, spoke: true };
+    } catch (error) {
+      const hint = speakSkipHint(error);
+      if (!hint) throw error;
+      const name = nameById[speakerId] || speakerId;
+      lastSkip = service.addTurn({
+        companyId,
+        gatheringId,
+        speakerKind: "system",
+        speakerId,
+        speakerName: "会场",
+        body: `${name}：${hint}，请下一位。`,
+        bumpRound: false,
+      });
+      skipped.add(speakerId);
+    }
+  }
+
+  gathering = service.get(companyId, gatheringId);
+  const turns = service.turns(companyId, gatheringId);
+  if (!lastSkip) {
+    throw new RpcFaultError(rpcFault("INVALID_REQUEST", "no speaker available"));
+  }
+  return { gathering, turns, turn: lastSkip, spoke: false };
+}
+
+export function registerGatheringMethods(
+  register: Register,
+  context: ForgeDaemonContext,
+  deps: GatheringModuleDeps,
+): void {
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_LIST, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      return { gatherings: gatherings(context).list(companyId) };
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_GET, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const service = gatherings(context);
+      return view(service.get(companyId, gatheringId), service.turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const hostEmployeeId = optionalStringParam(params, "hostEmployeeId");
+      const gathering = gatherings(context).create({
+        companyId,
+        place: placeParam(params),
+        topicMode: topicModeParam(params),
+        topic: stringParam(params, "topic"),
+        hostKind: hostEmployeeId ? "employee" : "human",
+        hostId: hostEmployeeId || HUMAN_HOST,
+        participantIds: participantIdsParam(params),
+        maxRounds: typeof params.maxRounds === "number" ? params.maxRounds : undefined,
+      });
+      return view(gathering, gatherings(context).turns(companyId, gathering.id));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_SAY, async (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const body = stringParam(params, "body");
+      const autoTick = params.autoTick !== false;
+      const service = gatherings(context);
+      const gathering = service.get(companyId, gatheringId);
+      if (gathering.status === "done") {
+        throw new GatheringError("gathering is done");
+      }
+      const turn = service.addTurn({
+        companyId,
+        gatheringId,
+        speakerKind: "human",
+        speakerId: HUMAN_HOST,
+        speakerName: "你",
+        body: clip(body, 800),
+      });
+      if (!autoTick || gathering.roundCount >= gathering.maxRounds) {
+        return view(service.get(companyId, gatheringId), service.turns(companyId, gatheringId));
+      }
+      const ticked = await tickOnce(context, deps, companyId, gatheringId);
+      return { ...view(ticked.gathering, ticked.turns), humanTurn: turn, employeeTurn: ticked.turn };
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_TICK, async (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const count = Math.min(
+        MAX_TICK_BATCH,
+        Math.max(1, typeof params.count === "number" ? Math.floor(params.count) : 1),
+      );
+      const preferId = optionalStringParam(params, "speakerId");
+      let last = await tickOnce(context, deps, companyId, gatheringId, preferId);
+      const produced = [last.turn];
+      let speeches = last.spoke ? 1 : 0;
+      while (speeches < count) {
+        if (last.gathering.status !== "live") break;
+        if (last.gathering.roundCount >= last.gathering.maxRounds) break;
+        if (!last.spoke && produced.length > 0) break;
+        last = await tickOnce(context, deps, companyId, gatheringId);
+        produced.push(last.turn);
+        if (last.spoke) speeches += 1;
+        else break;
+      }
+      return { ...view(last.gathering, last.turns), produced, speeches };
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_PAUSE, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const gathering = gatherings(context).setStatus(companyId, gatheringId, "paused");
+      return view(gathering, gatherings(context).turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_RESUME, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const gathering = gatherings(context).setStatus(companyId, gatheringId, "live");
+      return view(gathering, gatherings(context).turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_STOP, async (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const service = gatherings(context);
+      const gathering = service.get(companyId, gatheringId);
+      if (gathering.status === "done" && gathering.outcome) {
+        return view(gathering, service.turns(companyId, gatheringId));
+      }
+      const turns = service.turns(companyId, gatheringId);
+      const done = await concludeGathering(context, deps, gathering, turns);
+      return view(done, service.turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+}

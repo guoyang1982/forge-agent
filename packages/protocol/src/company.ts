@@ -182,6 +182,14 @@ export const DAEMON_COMPANY_METHODS = {
   PUBLISH_BEGIN_TOUTIAO_LOGIN: "company.publish.beginToutiaoLogin",
   PUBLISH_CONFIRM_TOUTIAO_LOGIN: "company.publish.confirmToutiaoLogin",
   PUBLISH_DISCONNECT_ACCOUNT: "company.publish.disconnectAccount",
+  GATHERINGS_LIST: "company.gatherings.list",
+  GATHERINGS_GET: "company.gatherings.get",
+  GATHERINGS_CREATE: "company.gatherings.create",
+  GATHERINGS_SAY: "company.gatherings.say",
+  GATHERINGS_TICK: "company.gatherings.tick",
+  GATHERINGS_STOP: "company.gatherings.stop",
+  GATHERINGS_PAUSE: "company.gatherings.pause",
+  GATHERINGS_RESUME: "company.gatherings.resume",
 } as const;
 
 /** Template availability is separate from production orchestration support. */

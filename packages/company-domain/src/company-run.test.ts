@@ -127,6 +127,43 @@ describe("company run helpers", () => {
     expect(message).not.toMatch(/PNG → Figma \(Phase A\)/);
   });
 
+  it("injects Cursor-native video route when video employee is on cursor", () => {
+    const message = buildCompanyRunMessage({
+      title: "武侠短片",
+      assigneeName: "映像",
+      intent: "生成动态对决视频",
+      spec: "s",
+      plan: "p",
+      capability: {
+        skills: ["video-production"],
+        tools: ["media_generate", "read_file"],
+        modelProfileId: "cursor:auto",
+      },
+    });
+    expect(message).toContain("Video generation route (mounted: Cursor)");
+    expect(message).toContain("native video tools");
+    expect(message).toContain("minterpolate");
+    expect(message).not.toContain('modelProfileId: "happywan"');
+  });
+
+  it("injects media_generate route when video employee is on HappyWan", () => {
+    const message = buildCompanyRunMessage({
+      title: "宣传片",
+      assigneeName: "映像",
+      intent: "生成宣传片",
+      spec: "s",
+      plan: "p",
+      capability: {
+        skills: ["video-production"],
+        tools: ["media_generate"],
+        modelProfileId: "happywan",
+      },
+    });
+    expect(message).toContain("Video generation route (mounted: happywan)");
+    expect(message).toContain("media_generate");
+    expect(message).toContain('modelProfileId: "happywan"');
+  });
+
   it("tells a flow run which sections its handed-in message must contain", () => {
     const message = buildCompanyRunMessage({
       title: "作文",

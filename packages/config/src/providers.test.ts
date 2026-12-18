@@ -26,11 +26,11 @@ describe("MODEL_PROVIDERS", () => {
   });
 
   it("registers HappyWan as a video model and Seedance as a video provider", () => {
-    expect(getProviderModel("dashscope", "happywan")).toMatchObject({ modality: "video" });
+    expect(getProviderModel("dashscope", "wanx2.1-t2v-turbo")).toMatchObject({ modality: "video" });
     expect(getProvider("volcengine")?.models).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: "doubao-seedance-2-5-260628", modality: "video" })]),
     );
-    expect(buildModelPatch("dashscope", "happywan").modality).toBe("video");
+    expect(buildModelPatch("dashscope", "wanx2.1-t2v-turbo").modality).toBe("video");
     expect(buildModelPatch("volcengine", "doubao-seedance-2-5-260628").modality).toBe("video");
   });
 

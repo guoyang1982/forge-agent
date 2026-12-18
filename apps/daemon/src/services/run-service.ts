@@ -1907,6 +1907,7 @@ function createDaemonToolBridgeForRun(options: {
     const grant = toolGrants.create({
       allowedTools: requested,
       sessionId,
+      ...(typeof req.cwd === "string" && req.cwd.trim() ? { cwd: req.cwd.trim() } : {}),
       ...(typeof req.clientRunId === "string" && req.clientRunId
         ? { runId: req.clientRunId }
         : {}),

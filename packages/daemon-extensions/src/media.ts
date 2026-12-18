@@ -2,11 +2,16 @@ import type { DaemonExtensionTool } from "./types.js";
 
 const mediaGenerate: DaemonExtensionTool = {
   name: "media_generate",
-  description: "Generate an image or video with the configured direct media model and return the Forge artifact path.",
+  description:
+    "Generate a video with the mounted Forge video model (HappyWan / Seedance) and return the Forge artifact path. Pass modelProfileId when the employee is bound to a specific video profile.",
   parameters: {
     type: "object",
     properties: {
       prompt: { type: "string", description: "What to generate" },
+      modelProfileId: {
+        type: "string",
+        description: "Forge video profile id (e.g. happywan, seedance). Prefer the employee mount.",
+      },
       durationSeconds: { type: "number" },
       aspectRatio: { type: "string" },
       resolution: { type: "string" },

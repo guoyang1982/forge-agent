@@ -16,7 +16,7 @@
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
       defaultModel: "qwen3.7-plus",
       happyWanBaseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
-      happyWanModel: "wan2.1-t2v-turbo",
+      happyWanModel: "wanx2.1-t2v-turbo",
     },
     volcengine: {
       label: "火山方舟（Seedance）",
@@ -100,7 +100,10 @@
         </div>
         <div class="field">
           <label>API Key</label>
-          <input type="password" class="profile-apikey-input" value="${escapeHtml(p.apiKey || "")}" placeholder="sk-..." autocomplete="off" />
+          <div class="secret-input-wrap">
+            <input type="password" class="profile-apikey-input" value="${escapeHtml(p.apiKey || "")}" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+            <button type="button" class="secret-reveal-btn" aria-label="显示 API Key" title="显示/隐藏" aria-pressed="false">显示</button>
+          </div>
         </div>
         <label class="toggle">
           <input type="checkbox" class="profile-vision-input" ${p.vision ? "checked" : ""} />
@@ -125,7 +128,37 @@
     }
   }
 
+  function bindSecretReveal(card) {
+    const input = card.querySelector(".profile-apikey-input");
+    const btn = card.querySelector(".secret-reveal-btn");
+    if (!input || !btn || btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "隐藏" : "显示";
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      btn.setAttribute("aria-label", show ? "隐藏 API Key" : "显示 API Key");
+    });
+  }
+
+  function findDashscopeApiKey(cfg, listEl) {
+    const fromCfg = cfg?.profiles?.dashscope?.apiKey
+      || Object.values(cfg?.profiles || {}).find((p) => p?.provider === "dashscope" && p?.apiKey)?.apiKey
+      || "";
+    if (fromCfg) return fromCfg;
+    if (!listEl) return "";
+    for (const card of listEl.querySelectorAll(".model-profile-card")) {
+      const provider = card.querySelector(".profile-provider-input")?.value;
+      const id = (card.querySelector(".profile-id-input")?.value || "").trim();
+      const key = card.querySelector(".profile-apikey-input")?.value || "";
+      if (key && (provider === "dashscope" || id === "dashscope")) return key;
+    }
+    return "";
+  }
+
   function bindCardEvents(card, listEl, getActiveId) {
+    bindSecretReveal(card);
     const providerSel = card.querySelector(".profile-provider-input");
     providerSel?.addEventListener("change", () => {
       const pid = providerSel.value;
@@ -289,8 +322,9 @@
     let id = preset.id;
     let suffix = 2;
     while (existing.has(id)) id = `${preset.id}-${suffix++}`;
+    const apiKey = preset.provider === "dashscope" ? findDashscopeApiKey(cfg, listEl) : "";
     const wrap = document.createElement("div");
-    wrap.innerHTML = profileCardHtml(id, { provider: preset.provider, name: preset.name, baseUrl: preset.baseUrl, apiKey: "", modality: "video", enabled: true }, false);
+    wrap.innerHTML = profileCardHtml(id, { provider: preset.provider, name: preset.name, baseUrl: preset.baseUrl, apiKey, modality: "video", enabled: true }, false);
     const card = wrap.firstElementChild;
     listEl.appendChild(card);
     bindCardEvents(card, listEl, () => cfg?.activeProfile);

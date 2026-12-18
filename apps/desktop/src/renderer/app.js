@@ -13754,11 +13754,28 @@ function isProfileEnabledInCfg(cfg, profileId) {
   return cfg?.profiles?.[profileId]?.enabled !== false;
 }
 
+function isVideoMediaProfile(cfg, profileId) {
+  const profile = cfg?.profiles?.[profileId];
+  if (!profile) return false;
+  if (profile.modality === "video") return true;
+  return /happywan|seedance|\bwan\b|video/i.test(
+    `${profileId} ${profile.name || ""} ${profile.provider || ""}`,
+  );
+}
+
 function firstEnabledProfileId(cfg) {
   const profiles = cfg?.profiles ?? {};
   return (
-    Object.keys(profiles).find((id) => isProfileEnabledInCfg(cfg, id)) ?? ""
+    Object.keys(profiles).find((id) => isProfileEnabledInCfg(cfg, id) && !isVideoMediaProfile(cfg, id))
+    ?? Object.keys(profiles).find((id) => isProfileEnabledInCfg(cfg, id))
+    ?? ""
   );
+}
+
+function forgeChatProfileLabel(cfg, profileId) {
+  if (!isProfileEnabledInCfg(cfg, profileId)) return `${profileId}（已停用）`;
+  if (isVideoMediaProfile(cfg, profileId)) return `${profileId}（视频生成，不可用于对话）`;
+  return profileId;
 }
 
 function renderForgeProfileSelect(cfg) {
@@ -13766,21 +13783,22 @@ function renderForgeProfileSelect(cfg) {
   if (!sel) return;
   const profiles = Object.keys(cfg?.profiles ?? {});
   let current = cfg?.activeProfile ?? profiles[0] ?? "";
-  if (current && !isProfileEnabledInCfg(cfg, current)) {
+  if (current && (!isProfileEnabledInCfg(cfg, current) || isVideoMediaProfile(cfg, current))) {
     current = firstEnabledProfileId(cfg) || current;
   }
   sel.dataset.runtime = "forge";
-  sel.title = "Forge 配置档";
+  sel.title = "Forge 对话配置档（视频模型请留给 media_generate）";
   sel.innerHTML = "";
   profiles.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p;
-    const disabled = !isProfileEnabledInCfg(cfg, p);
+    const disabled = !isProfileEnabledInCfg(cfg, p) || isVideoMediaProfile(cfg, p);
     opt.disabled = disabled;
-    opt.textContent = disabled ? `${p}（已停用）` : p;
+    opt.textContent = forgeChatProfileLabel(cfg, p);
     sel.appendChild(opt);
   });
-  sel.value = profiles.includes(current) ? current : profiles[0] ?? "";
+  const selectable = profiles.filter((p) => isProfileEnabledInCfg(cfg, p) && !isVideoMediaProfile(cfg, p));
+  sel.value = selectable.includes(current) ? current : (selectable[0] ?? profiles[0] ?? "");
 }
 
 function listedModelId(models, selected) {
@@ -14083,18 +14101,22 @@ function renderConfig(cfg) {
   if (current && !isProfileEnabledInCfg(cfg, current)) {
     current = firstEnabledProfileId(cfg) || current;
   }
+  if (current && isVideoMediaProfile(cfg, current)) {
+    current = firstEnabledProfileId(cfg) || current;
+  }
   ["quickActiveProfile"].forEach((id) => {
     const sel = $(id);
     sel.innerHTML = "";
     profiles.forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p;
-      const disabled = !isProfileEnabledInCfg(cfg, p);
+      const disabled = !isProfileEnabledInCfg(cfg, p) || isVideoMediaProfile(cfg, p);
       opt.disabled = disabled;
-      opt.textContent = disabled ? `${p}（已停用）` : p;
+      opt.textContent = forgeChatProfileLabel(cfg, p);
       sel.appendChild(opt);
     });
-    sel.value = profiles.includes(current) ? current : profiles[0] ?? "";
+    const selectable = profiles.filter((p) => isProfileEnabledInCfg(cfg, p) && !isVideoMediaProfile(cfg, p));
+    sel.value = selectable.includes(current) ? current : (selectable[0] ?? profiles[0] ?? "");
   });
   renderRuntimeModelSelect();
   window.ForgeModelProfilesUI?.renderModelProfilesList(
@@ -17580,7 +17602,7 @@ function normalizeAutomationDraft(draft, cwd) {
 function automationModelChoices(cfg) {
   const profiles = cfg?.profiles ?? {};
   return Object.entries(profiles)
-    .filter(([, profile]) => profile && profile.enabled !== false)
+    .filter(([id, profile]) => profile && profile.enabled !== false && !isVideoMediaProfile(cfg, id))
     .map(([id, profile]) => {
       const model = String(profile.name || "").trim();
       return {

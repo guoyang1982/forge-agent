@@ -99,7 +99,7 @@ export class MediaTaskService {
         current = await this.adapter.getStatus(current.id, this.options.signal);
       }
       if (current.status !== "succeeded" || !current.outputUrl) {
-        return this.failed(current.id, "provider request failed");
+        return this.failed(current.id, sanitizeProviderError(current.error));
       }
       const asset = await this.storage.saveFromUrl(current.outputUrl, {
         provider: this.adapter.provider,
@@ -117,7 +117,8 @@ export class MediaTaskService {
       if (error instanceof DOMException && error.name === "AbortError") {
         return { ...this.failed(taskId, "media task cancelled"), status: "cancelled" };
       }
-      return this.failed(taskId, "provider request failed");
+      const message = error instanceof Error ? error.message : String(error || "");
+      return this.failed(taskId, sanitizeProviderError(message));
     }
   }
 
@@ -130,6 +131,16 @@ export class MediaTaskService {
       error,
     };
   }
+}
+
+/** Keep actionable provider codes; drop anything that looks like a secret. */
+export function sanitizeProviderError(error?: string): string {
+  const raw = String(error || "").trim();
+  if (!raw) return "provider request failed";
+  if (/sk-[a-z0-9]|Bearer\s|api[_-]?key\s*[:=]|Authorization\s*[:=]/i.test(raw)) {
+    return "provider request failed";
+  }
+  return raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {

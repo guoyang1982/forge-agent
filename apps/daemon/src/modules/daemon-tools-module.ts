@@ -79,7 +79,19 @@ export function createDaemonToolsModule(): DaemonModule<ForgeDaemonContext> {
         if (!tool || !tool.isAvailable(extensionTools)) {
           throw invalidGrantRequest("tool is not available", "tool_unavailable");
         }
-        const content = await tool.execute(params.arguments ?? {}, extensionTools);
+        const rawArgs =
+          params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+            ? { ...(params.arguments as Record<string, unknown>) }
+            : {};
+        delete rawArgs.workspaceRoot;
+        delete rawArgs.cwd;
+        const content = await tool.execute(
+          {
+            ...rawArgs,
+            ...(grant.cwd ? { workspaceRoot: grant.cwd } : {}),
+          },
+          extensionTools,
+        );
         return { content };
       });
     },

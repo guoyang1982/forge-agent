@@ -167,7 +167,7 @@ export class LlmClient {
   async chat(options: LlmChatOptions): Promise<LlmChatResult> {
     if (this.config.modality === "video") {
       throw new Error(
-        `Model "${this.config.name}" is configured for video generation and cannot be used with LlmClient.chat; use the media task service instead.`,
+        `「${this.config.name}」是视频生成模型，不能当作对话 Agent 使用。请改选文本模型（如 dashscope / deepseek），视频请通过 media_generate 调用 HappyWan / Seedance。`,
       );
     }
     const apiMessages = options.supportsVision

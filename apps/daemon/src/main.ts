@@ -45,6 +45,7 @@ import { BudgetLedgerService } from "@forge/usage-ledger";
 import { WorkspaceGroupService, WorkspaceLeaseService } from "@forge/workspace";
 import { clearMcpClientPool } from "@forge/tool-mcp";
 import { createMediaProviderAdapter, MediaTaskService, WorkspaceMediaStorage, type MediaGenerationInput } from "@forge/media";
+import { generateMediaToWorkspace } from "./services/media-generate.js";
 import {
   clearProjectPluginCache,
   createForgeRuntime,
@@ -109,37 +110,21 @@ async function createRuntimeFromCurrentConfig(): Promise<ForgeRuntime> {
     config,
   });
   runtime.media = {
-    generate: async (args) => {
-      const current = loadConfig();
-      if (current.model.modality !== "video") throw new Error("当前模型不是视频模型，请先配置视频模型");
-      const adapter = createMediaProviderAdapter(current.model);
-      const storage = new WorkspaceMediaStorage({
-        root: current.daemon.dataDir,
+    generate: async (args) =>
+      generateMediaToWorkspace(args, {
+        dataDir: loadConfig().daemon.dataDir,
         registerArtifact: async (artifact) => {
           const result = await artifacts.register({
             id: `media-${randomUUID()}`,
-            producerRunId: "runtime-media-generation",
+            producerRunId: artifact.producerRunId || "runtime-media-generation",
             mediaType: artifact.mediaType,
             content: artifact.content,
-            accessScope: {},
+            accessScope: artifact.companyId ? { companyId: artifact.companyId } : {},
             metadata: artifact.metadata,
           });
           return { id: result.id };
         },
-      });
-      const service = new MediaTaskService(adapter, storage, { maxPolls: 120 });
-      const input: MediaGenerationInput = {
-        prompt: String(args.prompt ?? "").trim(),
-        references: Array.isArray(args.references) ? args.references as MediaGenerationInput["references"] : undefined,
-        durationSeconds: typeof args.durationSeconds === "number" ? args.durationSeconds : undefined,
-        aspectRatio: typeof args.aspectRatio === "string" ? args.aspectRatio : undefined,
-        resolution: typeof args.resolution === "string" ? args.resolution : undefined,
-        audio: typeof args.audio === "boolean" ? args.audio : undefined,
-        providerOptions: args.providerOptions && typeof args.providerOptions === "object" ? args.providerOptions as Record<string, unknown> : undefined,
-      };
-      const result = await service.createAndWait(input, typeof args.idempotencyKey === "string" ? args.idempotencyKey : randomUUID());
-      return JSON.stringify(result);
-    },
+      }),
   };
   return runtime;
 }
@@ -563,6 +548,13 @@ const context: ForgeDaemonContext = {
       service: publishService,
       subject: publishSubject,
       db: forgeStore.db,
+    },
+    media: {
+      generate: async (args) => {
+        const rt = await getRuntime();
+        if (!rt.media) throw new Error("media_generate is not available");
+        return rt.media.generate(args);
+      },
     },
   },
 };

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { loadConfig } from "@forge/config";
 import {
   createMediaProviderAdapter,
   MediaTaskService,
@@ -8,6 +7,7 @@ import {
 } from "@forge/media";
 import { DAEMON_METHODS } from "@forge/protocol";
 import type { DaemonModule } from "../host/types.js";
+import { resolveMediaModelConfig } from "../services/media-model.js";
 import type { ForgeDaemonContext } from "./context.js";
 
 const MAX_PROMPT_CHARS = 20_000;
@@ -22,11 +22,12 @@ export function createMediaModule(): DaemonModule<ForgeDaemonContext> {
       router.registerProduct(DAEMON_METHODS.MEDIA_GENERATE, async (params) => {
         const prompt = typeof (params as any)?.prompt === "string" ? (params as any).prompt.trim() : "";
         if (!prompt || prompt.length > MAX_PROMPT_CHARS) throw new Error("media prompt is required and must be at most 20000 characters");
-        const config = loadConfig();
-        if (config.model.modality !== "video") {
-          throw new Error("当前模型不是视频模型，请先配置 HappyWan 或 Seedance");
-        }
-        const adapter = createMediaProviderAdapter(config.model);
+        const modelProfileId =
+          typeof (params as any)?.modelProfileId === "string"
+            ? (params as any).modelProfileId
+            : undefined;
+        const model = resolveMediaModelConfig(modelProfileId);
+        const adapter = createMediaProviderAdapter(model);
         const key = `${adapter.provider}:${adapter.model}`;
         let service = services.get(key);
         if (!service) {

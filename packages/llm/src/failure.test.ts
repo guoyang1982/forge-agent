@@ -60,7 +60,7 @@ describe("LlmClient retry", () => {
     vi.stubGlobal("fetch", fetchMock);
     const client = new LlmClient({ ...config, name: "happywan", modality: "video" });
     await expect(client.chat({ messages: [{ role: "user", content: "生成视频" }], tools: [] }))
-      .rejects.toThrow("cannot be used with LlmClient.chat");
+      .rejects.toThrow(/视频生成模型|media_generate/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

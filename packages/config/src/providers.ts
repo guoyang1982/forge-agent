@@ -87,8 +87,14 @@ export const MODEL_PROVIDERS: Record<string, ModelProvider> = {
       { id: "qwen-max", label: "qwen-max", vision: true },
       { id: "qwen-vl-max", label: "qwen-vl-max（视觉）", vision: true },
       {
-        id: "happywan",
-        label: "HappyWan 视频生成",
+        id: "wanx2.1-t2v-turbo",
+        label: "HappyWan / 万相 2.1 Turbo（文生视频）",
+        modality: "video",
+        baseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+      },
+      {
+        id: "wanx2.1-t2v-plus",
+        label: "万相 2.1 Plus（文生视频）",
         modality: "video",
         baseUrl: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
       },

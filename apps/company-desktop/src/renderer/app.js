@@ -46,7 +46,21 @@ const METHODS = {
   publishBeginToutiaoLogin: "company.publish.beginToutiaoLogin",
   publishConfirmToutiaoLogin: "company.publish.confirmToutiaoLogin",
   publishDisconnectAccount: "company.publish.disconnectAccount",
+  gatheringsList: "company.gatherings.list",
+  gatheringsGet: "company.gatherings.get",
+  gatheringsCreate: "company.gatherings.create",
+  gatheringsSay: "company.gatherings.say",
+  gatheringsTick: "company.gatherings.tick",
+  gatheringsStop: "company.gatherings.stop",
+  gatheringsPause: "company.gatherings.pause",
+  gatheringsResume: "company.gatherings.resume",
 };
+
+const GATHER_PLACES = {
+  meeting_room: { label: "会议室", hint: "对事、要结论" },
+  tea_room: { label: "茶水间", hint: "轻松、可闲聊" },
+};
+const GATHER_STATUS = { live: "进行中", paused: "已暂停", done: "已结束" };
 
 const PUBLISH_CHANNELS = [
   { connectorId: "xiaohongshu-browser", label: "小红书创作者" },
@@ -76,7 +90,7 @@ const MATERIAL_LABEL = { file: "文件", link: "链接", note: "备注" };
 const ACCESS_LABEL = { anyone: "谁都可以", department: "只限本部门", managers: "只限上级" };
 const CREW_GENDER = {
   程晚: "f", 林川: "m", 苏衡: "m", 江澄: "m", 沈清: "f", 乔麦: "f", 闻启: "m",
-  顾言: "m", 温砚: "f", 韩舟: "m", 叶宁: "f", 沈律: "m",
+  顾言: "m", 温砚: "f", 韩舟: "m", 叶宁: "f", 沈律: "m", 映像: "f",
 };
 const PORTRAITS = {
   程晚: "avatars/chengwan.jpg",
@@ -91,6 +105,7 @@ const PORTRAITS = {
   韩舟: "avatars/hanzhou.jpg",
   叶宁: "avatars/yening.jpg",
   沈律: "avatars/shenlv.jpg",
+  映像: "avatars/yingxiang.jpg?v=3",
 };
 const RUNTIME_PROVIDERS = [
   { id: "forge", label: "Forge 模型" },
@@ -195,6 +210,21 @@ const state = {
   itemDocWidth: Number(localStorage.getItem("forgeCompany.itemDocWidth") || 36) || 36,
   /** Local product ports listening map, e.g. { "8100": true, "5173": false }. */
   localDevStatus: {},
+  gatherings: [],
+  gatheringId: "",
+  gatheringDetail: null,
+  gatheringBusy: false,
+  gatheringAuto: false,
+  gatheringAutoToken: 0,
+  gatherMinutesOpen: false,
+  gatherDraft: {
+    place: "meeting_room",
+    topicMode: "fixed",
+    topic: "",
+    participantIds: [],
+    hostEmployeeId: "",
+    autoStart: false,
+  },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -443,6 +473,9 @@ async function loadAll(options = {}) {
       if (reason === "manual") toast("看板已刷新");
     }
     if (state.selectedId) await loadDetail(state.selectedId, { quiet: true });
+    if (state.view === "gatherings" || state.gatheringId) {
+      await loadGatherings({ quiet: true });
+    }
     if (seq !== loadAllSeq) return;
     render();
   } catch (error) {
@@ -458,6 +491,29 @@ async function loadAll(options = {}) {
         refreshBtn.textContent = "刷新";
       }
     }
+  }
+}
+
+async function loadGatherings({ quiet = false } = {}) {
+  if (!state.companyId) return;
+  try {
+    const listed = await invoke(METHODS.gatheringsList, { companyId: state.companyId });
+    state.gatherings = listed?.gatherings || [];
+    if (state.gatheringId) {
+      const still = state.gatherings.some((g) => g.id === state.gatheringId);
+      if (!still) {
+        state.gatheringId = "";
+        state.gatheringDetail = null;
+      } else {
+        const detail = await invoke(METHODS.gatheringsGet, {
+          companyId: state.companyId,
+          gatheringId: state.gatheringId,
+        });
+        state.gatheringDetail = detail;
+      }
+    }
+  } catch (error) {
+    if (!quiet) toast(`读取聚会失败：${errorMessage(error)}`, true);
   }
 }
 
@@ -504,6 +560,7 @@ const PAGE_TEXT = {
   newItem: ["新需求", "一句话说清要什么，再按这次的大小选怎么做。登记后负责的员工马上开始处理。"],
   flows: ["流程设置", "每一步写清谁负责、交什么、要不要你确认、能不能跳过。看板的列就是这里的步骤。"],
   item: ["工作台", "看产出物、讨论修改、确认或退回。"],
+  gatherings: ["聚会", "把数字员工拉到会议室或茶水间，共用一份会场记录轮流对答；可叫停并出纪要。"],
 };
 
 function showPage(view) {
@@ -546,6 +603,10 @@ function render() {
   if (state.view === "publishAccounts") renderPublishSettings();
   if (state.view === "flows") renderFlows();
   if (state.view === "item") renderItemWorkbench();
+  if (state.view === "gatherings") renderGatherings();
+  const liveGatherings = (state.gatherings || []).filter((g) => g.status === "live" || g.status === "paused").length;
+  const gatherCount = $("#navGatheringCount");
+  if (gatherCount) gatherCount.textContent = liveGatherings || "";
   else {
     const host = $("#itemWorkbench");
     if (host) host.innerHTML = "";
@@ -2394,6 +2455,224 @@ function setOrgTab(tab) {
   });
 }
 
+function stopGatheringAuto() {
+  state.gatheringAuto = false;
+  state.gatheringAutoToken += 1;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function gatherOutcomeHtml(outcome) {
+  if (!outcome) return "";
+  return `<p>${esc(outcome.summary || "")}</p>${
+    outcome.agreements?.length ? `<div><small class="muted">共识</small><ul>${outcome.agreements.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
+  }${
+    outcome.openQuestions?.length ? `<div><small class="muted">未决</small><ul>${outcome.openQuestions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
+  }${
+    outcome.suggestedActions?.length ? `<div><small class="muted">建议</small><ul>${outcome.suggestedActions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
+  }`;
+}
+
+function renderGatherMinutesModal() {
+  const modal = $("#gatherMinutesModal");
+  const body = $("#gatherMinutesBody");
+  if (!modal || !body) return;
+  const outcome = state.gatheringDetail?.gathering?.outcome;
+  const open = Boolean(state.gatherMinutesOpen && outcome);
+  modal.classList.toggle("hidden", !open);
+  if (open) body.innerHTML = gatherOutcomeHtml(outcome);
+}
+
+async function startGatheringAuto() {
+  if (!state.gatheringId || state.gatheringAuto) return;
+  const gathering = state.gatheringDetail?.gathering;
+  if (gathering?.status === "paused") {
+    try {
+      state.gatheringDetail = await invoke(METHODS.gatheringsResume, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+      });
+    } catch (error) {
+      toast(errorMessage(error), true);
+      return;
+    }
+  }
+  const token = ++state.gatheringAutoToken;
+  state.gatheringAuto = true;
+  renderGatherings();
+  toast("已开始自动接话");
+  while (state.gatheringAuto && state.gatheringAutoToken === token) {
+    const current = state.gatheringDetail?.gathering;
+    if (!current || current.status !== "live" || current.roundCount >= current.maxRounds) break;
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      const result = await invoke(METHODS.gatheringsTick, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+        count: 1,
+      });
+      state.gatheringDetail = result;
+      await loadGatherings({ quiet: true });
+      if (!result?.speeches) {
+        if (result.gathering?.status === "paused") {
+          toast("已到轮数上限，自动接话已停。需要纪要时点「叫停并出纪要」");
+        } else {
+          toast("暂时没人发得出言，已停止自动接话");
+        }
+        break;
+      }
+      if (result.gathering?.status === "paused") {
+        toast("已到轮数上限，自动接话已停。需要纪要时点「叫停并出纪要」");
+        break;
+      }
+      if (result.gathering?.status === "done") break;
+    } catch (error) {
+      toast(`自动接话中断：${errorMessage(error)}`, true);
+      break;
+    } finally {
+      if (state.gatheringAutoToken === token) state.gatheringBusy = false;
+      renderGatherings();
+    }
+    if (!state.gatheringAuto || state.gatheringAutoToken !== token) break;
+    await sleepMs(1200);
+  }
+  if (state.gatheringAutoToken === token) {
+    state.gatheringAuto = false;
+    state.gatheringBusy = false;
+    renderGatherings();
+  }
+}
+
+function renderGatherings() {
+  const panel = $("#gatheringsPanel");
+  if (!panel) return;
+  const draft = state.gatherDraft;
+  const people = employees();
+  const selected = new Set(draft.participantIds || []);
+  const list = state.gatherings || [];
+  const detail = state.gatheringDetail;
+  const gathering = detail?.gathering;
+  const turns = detail?.turns || [];
+  const busy = state.gatheringBusy;
+  const auto = state.gatheringAuto;
+  const placeOptions = Object.entries(GATHER_PLACES)
+    .map(([id, meta]) => `<option value="${esc(id)}" ${draft.place === id ? "selected" : ""}>${esc(meta.label)} · ${esc(meta.hint)}</option>`)
+    .join("");
+  const hostOptions = [
+    `<option value="" ${!draft.hostEmployeeId ? "selected" : ""}>你主持</option>`,
+    ...people
+      .filter((p) => selected.has(p.id))
+      .map((p) => `<option value="${esc(p.id)}" ${draft.hostEmployeeId === p.id ? "selected" : ""}>${esc(p.displayName)}</option>`),
+  ].join("");
+  const personChips = people.map((p) => {
+    const on = selected.has(p.id);
+    const job = positionOf(p)?.title || "";
+    return `<label class="gather-person${on ? " on" : ""}">${avatarHtml(p.displayName, job)}<input type="checkbox" data-gather-participant="${esc(p.id)}" ${on ? "checked" : ""} /><span>${esc(p.displayName)} <small class="muted">${esc(job)}</small></span></label>`;
+  }).join("") || `<p class="muted small">还没有员工，先去「组织」招聘。</p>`;
+  const listHtml = list.length
+    ? list.map((g) => {
+      const place = GATHER_PLACES[g.place]?.label || g.place;
+      const on = g.id === state.gatheringId;
+      return `<button type="button" class="gather-item${on ? " on" : ""}" data-gather-open="${esc(g.id)}"><b>${esc(g.topic)}</b><small class="muted">${esc(place)} · ${esc(GATHER_STATUS[g.status] || g.status)} · ${g.roundCount}/${g.maxRounds} 轮</small></button>`;
+    }).join("")
+    : `<p class="muted small">还没有聚会。右边选人开一场。</p>`;
+  let roomHtml = `<div class="card empty-note"><p class="muted">选一场进行中的聚会，或新建一场：共用一份会场记录，一人说完大家都能听到，再轮流对答。</p></div>`;
+  if (gathering) {
+    const placeLabel = gathering.placeLabel || GATHER_PLACES[gathering.place]?.label || gathering.place;
+    const faces = (gathering.participantIds || [])
+      .map((id) => {
+        const person = people.find((p) => p.id === id);
+        return person ? avatarHtml(person.displayName, positionOf(person)?.title || "") : "";
+      })
+      .join("");
+    const turnHtml = turns.map((t) => {
+      const kind = t.speakerKind === "employee" ? "employee" : t.speakerKind === "human" ? "human" : "system";
+      const face = t.speakerKind === "employee" || t.speakerKind === "human"
+        ? avatarHtml(t.speakerName)
+        : `<span class="avatar">场</span>`;
+      return `<div class="gather-turn ${kind}"><div>${face}</div><div><div class="meta"><b>${esc(t.speakerName)}</b><small class="muted">第 ${t.round || 0} 轮</small></div><div class="body">${esc(t.body)}</div></div></div>`;
+    }).join("") || `<p class="muted small">还没有发言。</p>`;
+    const outcome = gathering.outcome;
+    const minutesCard = outcome
+      ? `<div class="gather-turn system"><div><span class="avatar">记</span></div><div>
+          <button type="button" class="gather-minutes-link" data-gather-minutes-open>
+            <b>纪要已生成</b>
+            <small class="muted">${esc(clipText(outcome.summary || "点击查看共识、未决与建议", 72))}</small>
+          </button>
+        </div></div>`
+      : "";
+    const live = gathering.status === "live";
+    const paused = gathering.status === "paused";
+    const done = gathering.status === "done";
+    const atCap = gathering.roundCount >= gathering.maxRounds;
+    roomHtml = `
+      <div class="gather-room">
+        <div class="gather-room-head">
+          <div>
+            <h2>${esc(gathering.topic)}</h2>
+            <p class="muted small">${esc(placeLabel)} · ${esc(GATHER_STATUS[gathering.status] || gathering.status)}${auto ? " · 自动接话中" : ""} · ${gathering.roundCount}/${gathering.maxRounds} 轮 · ${faces}</p>
+          </div>
+          <div class="gather-room-actions">
+            ${live && !auto ? `<button type="button" class="btn primary" data-gather-auto-start ${busy ? "disabled" : ""}>自动接话</button>
+              <button type="button" class="btn" data-gather-tick="1" ${busy ? "disabled" : ""}>下一位发言</button>
+              <button type="button" class="btn" data-gather-tick="3" ${busy ? "disabled" : ""}>连发 3 轮</button>
+              <button type="button" class="btn ghost" data-gather-pause ${busy ? "disabled" : ""}>暂停</button>` : ""}
+            ${live && auto ? `<button type="button" class="btn" data-gather-auto-stop>停止自动</button>
+              <button type="button" class="btn ghost" data-gather-pause>暂停</button>` : ""}
+            ${paused && !atCap ? `<button type="button" class="btn" data-gather-resume ${busy ? "disabled" : ""}>继续</button>
+              <button type="button" class="btn primary" data-gather-auto-start ${busy ? "disabled" : ""}>自动接话</button>` : ""}
+            ${paused && atCap ? `<span class="muted small">轮次已满</span>` : ""}
+            ${!done ? `<button type="button" class="btn primary" data-gather-stop ${busy && !auto ? "disabled" : ""}>叫停并出纪要</button>` : ""}
+            ${done && outcome ? `<button type="button" class="btn" data-gather-minutes-open>查看纪要</button>` : ""}
+          </div>
+        </div>
+        <div class="gather-transcript" id="gatherTranscript">${turnHtml}${minutesCard}${busy ? `<div class="gather-turn system"><div><span class="avatar">…</span></div><div><div class="body">${auto ? "自动接话中，有人正在发言…" : "有人正在发言…"}</div></div>` : ""}</div>
+        ${!done ? `<form class="gather-composer" id="gatherSayForm">
+          <textarea name="body" maxlength="800" placeholder="你也可以插话；发出后全员都能看到，并请下一位接话。" ${busy || auto ? "disabled" : ""}></textarea>
+          <div class="row" style="justify-content:flex-end;gap:8px">
+            <button class="btn primary" type="submit" ${busy || auto ? "disabled" : ""}>插入一句</button>
+          </div>
+        </form>` : ""}
+      </div>`;
+  }
+  panel.innerHTML = `
+    <aside class="gather-side">
+      <section class="card gather-form">
+        <h2>开一场</h2>
+        <p class="muted small">选 2～5 人，共用会场记录轮流对答。</p>
+        <form id="gatherCreateForm" class="stack">
+          <label>场所<select name="place">${placeOptions}</select></label>
+          <label>主题模式<select name="topicMode">
+            <option value="fixed" ${draft.topicMode === "fixed" ? "selected" : ""}>指定主题</option>
+            <option value="open" ${draft.topicMode === "open" ? "selected" : ""}>开放闲聊</option>
+          </select></label>
+          <label>主题 / 开场<input name="topic" maxlength="200" required value="${esc(draft.topic)}" placeholder="${draft.topicMode === "open" ? "例如：最近各自卡住什么" : "例如：窗格最大化要不要进 v1"}" /></label>
+          <label>主持人<select name="hostEmployeeId">${hostOptions}</select></label>
+          <div>
+            <span class="field-label">参与人（${selected.size}/5）</span>
+            <div class="gather-people">${personChips}</div>
+          </div>
+          <label class="gather-person${draft.autoStart ? " on" : ""}" style="align-self:flex-start">
+            <input type="checkbox" name="autoStart" ${draft.autoStart ? "checked" : ""} />
+            <span>开场后自动接话</span>
+          </label>
+          <button class="btn primary" type="submit" ${busy || selected.size < 2 ? "disabled" : ""}>开始讨论</button>
+        </form>
+      </section>
+      <section class="card">
+        <h2>最近聚会</h2>
+        <div class="gather-list">${listHtml}</div>
+      </section>
+    </aside>
+    <div class="gather-main">${roomHtml}</div>`;
+  const transcript = $("#gatherTranscript");
+  if (transcript) transcript.scrollTop = transcript.scrollHeight;
+  renderGatherMinutesModal();
+}
+
 function renderOrganization() {
   void ensureOnboardOptions().then(() => {
     renderOrgForms();
@@ -3408,7 +3687,142 @@ document.addEventListener("click", async (event) => {
     state.editEmployee = "";
     return renderOrganization();
   }
-  if (target.dataset.nav) return showPage(target.dataset.nav);
+  if (target.dataset.nav) {
+    const next = target.dataset.nav;
+    showPage(next);
+    if (next === "gatherings") void loadGatherings().then(() => renderGatherings());
+    return;
+  }
+  if (target.dataset.gatherOpen) {
+    stopGatheringAuto();
+    state.gatheringId = target.dataset.gatherOpen;
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      const detail = await invoke(METHODS.gatheringsGet, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+      });
+      state.gatheringDetail = detail;
+    } catch (error) {
+      toast(errorMessage(error), true);
+    } finally {
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
+  if (target.hasAttribute("data-gather-minutes-open")) {
+    if (!state.gatheringDetail?.gathering?.outcome) return;
+    state.gatherMinutesOpen = true;
+    renderGatherMinutesModal();
+    return;
+  }
+  if (target.hasAttribute("data-gather-minutes-close") || target.id === "gatherMinutesModal") {
+    if (target.id === "gatherMinutesModal" && event.target !== target) return;
+    state.gatherMinutesOpen = false;
+    renderGatherMinutesModal();
+    return;
+  }
+  if (target.hasAttribute("data-gather-auto-start")) {
+    if (!state.gatheringId || state.gatheringBusy) return;
+    if ((state.gatheringDetail?.gathering?.roundCount || 0) >= (state.gatheringDetail?.gathering?.maxRounds || 0)) {
+      toast("轮次已满，请叫停出纪要或新开一场", true);
+      return;
+    }
+    void startGatheringAuto();
+    return;
+  }
+  if (target.hasAttribute("data-gather-auto-stop")) {
+    stopGatheringAuto();
+    state.gatheringBusy = false;
+    renderGatherings();
+    toast("已停止自动接话");
+    return;
+  }
+  if (target.hasAttribute("data-gather-tick")) {
+    const count = Number(target.getAttribute("data-gather-tick") || 1) || 1;
+    if (!state.gatheringId || state.gatheringBusy || state.gatheringAuto) return;
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      const result = await run("会场发言", () => invoke(METHODS.gatheringsTick, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+        count,
+      }));
+      state.gatheringDetail = result;
+      await loadGatherings({ quiet: true });
+      const speeches = Number(result?.speeches || 0);
+      const notes = (result?.produced || []).filter((t) => t.speakerKind === "system").length;
+      if (speeches > 0) {
+        toast(speeches > 1 ? `已发言 ${speeches} 轮${notes ? `，跳过 ${notes} 人` : ""}` : "下一位已发言");
+      } else {
+        toast(notes ? "这轮没人发得出言，已在会场记下休息提示" : "这轮没有新发言");
+      }
+    } catch {
+      /* run() already toasted */
+    } finally {
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
+  if (target.hasAttribute("data-gather-pause")) {
+    if (!state.gatheringId) return;
+    stopGatheringAuto();
+    try {
+      state.gatheringDetail = await run("暂停聚会", () => invoke(METHODS.gatheringsPause, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+      }));
+      await loadGatherings({ quiet: true });
+      toast("已暂停");
+      renderGatherings();
+    } catch {
+      /* run() already toasted */
+    } finally {
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
+  if (target.hasAttribute("data-gather-resume")) {
+    if (!state.gatheringId || state.gatheringBusy || state.gatheringAuto) return;
+    try {
+      state.gatheringDetail = await run("继续聚会", () => invoke(METHODS.gatheringsResume, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+      }));
+      await loadGatherings({ quiet: true });
+      toast("已继续");
+      renderGatherings();
+    } catch {
+      /* run() already toasted */
+    }
+    return;
+  }
+  if (target.hasAttribute("data-gather-stop")) {
+    if (!state.gatheringId) return;
+    stopGatheringAuto();
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      state.gatheringDetail = await run("整理纪要", () => invoke(METHODS.gatheringsStop, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+      }));
+      await loadGatherings({ quiet: true });
+      toast("聚会已结束，纪要在对话里，点击查看");
+      state.gatherMinutesOpen = false;
+    } catch {
+      /* run() already toasted */
+    } finally {
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
   if (target.hasAttribute("data-work-new")) return openNewItem();
   if (target.dataset.workAssign && target.dataset.employee) {
     const form = $("#workAssignForm");
@@ -3921,6 +4335,89 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("submit", async (event) => {
   const form = event.target;
+  if (form.id === "gatherCreateForm") {
+    event.preventDefault();
+    if (state.gatheringBusy) return;
+    const place = form.elements.place.value;
+    const topicMode = form.elements.topicMode.value;
+    const topic = form.elements.topic.value.trim();
+    const hostEmployeeId = form.elements.hostEmployeeId.value || "";
+    const autoStart = Boolean(form.elements.autoStart?.checked);
+    const participantIds = state.gatherDraft.participantIds || [];
+    if (participantIds.length < 2) return toast("至少选 2 人", true);
+    if (participantIds.length > 5) return toast("最多 5 人", true);
+    if (!topic) return toast("先写主题或开场", true);
+    state.gatherDraft = { ...state.gatherDraft, place, topicMode, topic, hostEmployeeId, autoStart };
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      const created = await run("开聚会", () => invoke(METHODS.gatheringsCreate, {
+        companyId: state.companyId,
+        place,
+        topicMode,
+        topic,
+        participantIds,
+        hostEmployeeId: hostEmployeeId || undefined,
+      }));
+      state.gatheringId = created.gathering.id;
+      state.gatheringDetail = created;
+      state.gatherDraft = { ...state.gatherDraft, topic: "" };
+      await loadGatherings({ quiet: true });
+      toast(autoStart ? "会场已开，开始自动接话" : "会场已开");
+      state.gatheringBusy = false;
+      renderGatherings();
+      if (autoStart) {
+        void startGatheringAuto();
+      } else {
+        state.gatheringBusy = true;
+        renderGatherings();
+        try {
+          const ticked = await run("首轮发言", () => invoke(METHODS.gatheringsTick, {
+            companyId: state.companyId,
+            gatheringId: state.gatheringId,
+            count: 1,
+          }));
+          state.gatheringDetail = ticked;
+          await loadGatherings({ quiet: true });
+        } catch {
+          /* room is open; user can retry「下一位发言」 */
+        } finally {
+          state.gatheringBusy = false;
+          renderGatherings();
+        }
+      }
+    } catch {
+      /* run() already toasted create failures */
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
+  if (form.id === "gatherSayForm") {
+    event.preventDefault();
+    if (!state.gatheringId || state.gatheringBusy) return;
+    const body = form.elements.body.value.trim();
+    if (!body) return;
+    state.gatheringBusy = true;
+    renderGatherings();
+    try {
+      const result = await run("插入发言", () => invoke(METHODS.gatheringsSay, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+        body,
+        autoTick: true,
+      }));
+      state.gatheringDetail = result;
+      await loadGatherings({ quiet: true });
+      toast("已插入，并请下一位接话");
+    } catch {
+      /* run() already toasted */
+    } finally {
+      state.gatheringBusy = false;
+      renderGatherings();
+    }
+    return;
+  }
   if (form.id !== "materialForm") return;
   event.preventDefault();
   const kind = form.elements.kind.value;
@@ -4205,6 +4702,39 @@ $("#newItemForm").addEventListener("submit", async (event) => {
 document.addEventListener("change", (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (target.dataset.gatherParticipant) {
+    const id = target.dataset.gatherParticipant;
+    const checked = target.checked;
+    const set = new Set(state.gatherDraft.participantIds || []);
+    if (checked) {
+      if (set.size >= 5) {
+        target.checked = false;
+        toast("一场最多 5 人", true);
+        return;
+      }
+      set.add(id);
+    } else {
+      set.delete(id);
+      if (state.gatherDraft.hostEmployeeId === id) state.gatherDraft.hostEmployeeId = "";
+    }
+    state.gatherDraft.participantIds = [...set];
+    renderGatherings();
+    return;
+  }
+  if (target.closest?.("#gatherCreateForm")) {
+    const form = $("#gatherCreateForm");
+    if (form) {
+      state.gatherDraft.place = form.elements.place.value;
+      state.gatherDraft.topicMode = form.elements.topicMode.value;
+      state.gatherDraft.topic = form.elements.topic.value;
+      state.gatherDraft.hostEmployeeId = form.elements.hostEmployeeId.value || "";
+      state.gatherDraft.autoStart = Boolean(form.elements.autoStart?.checked);
+      if (target.name === "topicMode" || target.name === "place" || target.name === "hostEmployeeId" || target.name === "autoStart") {
+        renderGatherings();
+      }
+    }
+    return;
+  }
   if (target.id === "bindTalent") {
     const employee = employees().find((person) => person.id === state.editEmployee);
     renderSkillChips($("#bindSkills"), target.value, employee);
@@ -4243,7 +4773,13 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !state.reader) return;
+  if (event.key !== "Escape") return;
+  if (state.gatherMinutesOpen) {
+    state.gatherMinutesOpen = false;
+    renderGatherMinutesModal();
+    return;
+  }
+  if (!state.reader) return;
   state.reader = null;
   renderReader();
 });

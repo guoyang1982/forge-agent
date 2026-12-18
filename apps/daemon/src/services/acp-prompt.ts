@@ -27,6 +27,14 @@ export function buildAcpPromptBlocks(
   if (request.automationRun || request.companyWorkItemId) {
     const companyPublish = request.companyWorkItemId && request.runtime?.provider === "cursor"
       && request.requestedDaemonTools?.includes("connector_publish");
+    const runtimeProvider = request.runtime?.provider;
+    const hasMediaGenerate = Boolean(
+      request.requestedDaemonTools?.includes("media_generate"),
+    );
+    const runtimeNativeVideo =
+      runtimeProvider === "cursor"
+      || runtimeProvider === "codex"
+      || runtimeProvider === "claude";
     sections.push(
       [
         request.companyWorkItemId ? "Company execution:" : "Automation execution:",
@@ -40,6 +48,15 @@ export function buildAcpPromptBlocks(
           "- Writes land immediately. Do not wait for REPL y or a click to confirm.",
           "- If a tool is denied or fails, pick a reasonable default and continue; do not wait for a reply.",
         ]),
+        ...(runtimeNativeVideo && !hasMediaGenerate ? [
+          "- Video generation: this employee is mounted on the current workbench runtime. Use that runtime's native video generation tools end-to-end.",
+          "- Do not call media_generate / HappyWan / Seedance while this runtime is mounted.",
+          "- Do not deliver still keyframes + ffmpeg/minterpolate/slideshow as generated video. If native video tools are unavailable or fail, report that and stop.",
+        ] : []),
+        ...(hasMediaGenerate ? [
+          "- Video generation: use media_generate with the mounted Forge video model (HappyWan / Seedance). Pass modelProfileId when the run message names one.",
+          "- Do not substitute stills + ffmpeg interpolation for media_generate output.",
+        ] : []),
         "- Follow the user's task exactly. If they ask to inspect/review only, do not modify files.",
         "- Finish with a concrete result summary.",
       ].join("\n"),

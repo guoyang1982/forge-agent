@@ -73,6 +73,14 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.publish.beginToutiaoLogin",
   "company.publish.confirmToutiaoLogin",
   "company.publish.disconnectAccount",
+  "company.gatherings.list",
+  "company.gatherings.get",
+  "company.gatherings.create",
+  "company.gatherings.say",
+  "company.gatherings.tick",
+  "company.gatherings.stop",
+  "company.gatherings.pause",
+  "company.gatherings.resume",
 ]);
 
 export type CompanyIpc = {

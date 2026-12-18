@@ -10,4 +10,11 @@ describe("video model profile editor", () => {
     expect(source).toContain("视频生成（媒体任务）");
     expect(source).toContain("profile-modality-input");
   });
+
+  it("lets users reveal API keys and reuses DashScope key for HappyWan", () => {
+    expect(source).toContain("secret-reveal-btn");
+    expect(source).toContain("显示 API Key");
+    expect(source).toContain("findDashscopeApiKey");
+    expect(source).toContain('preset.provider === "dashscope" ? findDashscopeApiKey(cfg, listEl) : ""');
+  });
 });
