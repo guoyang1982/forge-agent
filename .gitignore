@@ -31,8 +31,11 @@ mcp.json
 release/
 .worktrees/
 # Local docs (designs, plans, architecture diagrams) — keep on disk, do not publish.
-# The product roadmap is the one public, long-lived exception.
+# Public exceptions: product roadmap, Company guide, and README media assets.
 docs/
 !docs/
 docs/*
 !docs/roadmap.md
+!docs/company-guide.md
+!docs/assets/
+!docs/assets/**
