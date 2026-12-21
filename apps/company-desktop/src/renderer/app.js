@@ -54,12 +54,15 @@ const METHODS = {
   gatheringsStop: "company.gatherings.stop",
   gatheringsPause: "company.gatherings.pause",
   gatheringsResume: "company.gatherings.resume",
+  gatheringsAddRounds: "company.gatherings.addRounds",
 };
 
 const GATHER_PLACES = {
-  meeting_room: { label: "会议室", hint: "正式对齐、谈需求" },
-  tea_room: { label: "茶水间", hint: "轻松闲聊" },
+  meeting_room: { label: "会议室", hint: "正式对齐、谈需求", rounds: 30 },
+  tea_room: { label: "茶水间", hint: "轻松闲聊", rounds: 20 },
 };
+const GATHER_MAX_ROUNDS = 200;
+const GATHER_EXTRA_ROUNDS = 10;
 const GATHER_STATUS = { live: "进行中", paused: "已暂停", done: "已结束" };
 
 const PUBLISH_CHANNELS = [
@@ -224,6 +227,7 @@ const state = {
     participantIds: [],
     hostEmployeeId: "",
     autoStart: false,
+    maxRounds: "",
   },
 };
 
@@ -2546,14 +2550,14 @@ async function startGatheringAuto() {
       await loadGatherings({ quiet: true });
       if (!result?.speeches) {
         if (result.gathering?.status === "paused") {
-          toast("已到轮数上限，自动接话已停。需要纪要时点「叫停并出纪要」");
+          toast("已到轮数上限，自动接话已停。可「再加 10 轮」接着聊，或「叫停并出纪要」");
         } else {
           toast("暂时没人发得出言，已停止自动接话");
         }
         break;
       }
       if (result.gathering?.status === "paused") {
-        toast("已到轮数上限，自动接话已停。需要纪要时点「叫停并出纪要」");
+        toast("已到轮数上限，自动接话已停。可「再加 10 轮」接着聊，或「叫停并出纪要」");
         break;
       }
       if (result.gathering?.status === "done") break;
@@ -2652,7 +2656,8 @@ function renderGatherings() {
               <button type="button" class="btn ghost" data-gather-pause>暂停</button>` : ""}
             ${paused && !atCap ? `<button type="button" class="btn" data-gather-resume ${busy ? "disabled" : ""}>继续</button>
               <button type="button" class="btn primary" data-gather-auto-start ${busy ? "disabled" : ""}>自动接话</button>` : ""}
-            ${paused && atCap ? `<span class="muted small">轮次已满</span>` : ""}
+            ${!done && atCap && gathering.maxRounds < GATHER_MAX_ROUNDS ? `<button type="button" class="btn" data-gather-add-rounds ${busy ? "disabled" : ""}>再加 ${GATHER_EXTRA_ROUNDS} 轮</button>` : ""}
+            ${!done && atCap && gathering.maxRounds >= GATHER_MAX_ROUNDS ? `<span class="muted small">已到 ${GATHER_MAX_ROUNDS} 轮上限</span>` : ""}
             ${!done ? `<button type="button" class="btn primary" data-gather-stop ${busy && !auto ? "disabled" : ""}>叫停并出纪要</button>` : ""}
             ${done && outcome ? `<button type="button" class="btn" data-gather-minutes-open>查看纪要</button>` : ""}
           </div>
@@ -2670,7 +2675,7 @@ function renderGatherings() {
     <aside class="gather-side">
       <section class="card gather-form">
         <h2>开一场</h2>
-        <p class="muted small">选 2～5 人，共用会场记录轮流对答。</p>
+        <p class="muted small">至少选 2 人，共用会场记录轮流对答。每人说一句算一轮。</p>
         <form id="gatherCreateForm" class="stack">
           <label>场所<select name="place">${placeOptions}</select></label>
           <label>主题模式<select name="topicMode">
@@ -2680,9 +2685,11 @@ function renderGatherings() {
           <label>主题 / 开场<input name="topic" maxlength="200" required value="${esc(draft.topic)}" placeholder="${draft.topicMode === "open" ? "例如：最近各自卡住什么" : "例如：窗格最大化要不要进 v1"}" /></label>
           <label>主持人<select name="hostEmployeeId">${hostOptions}</select></label>
           <div>
-            <span class="field-label">参与人（${selected.size}/5）</span>
+            <span class="field-label">参与人（已选 ${selected.size} 人）</span>
             <div class="gather-people">${personChips}</div>
           </div>
+          <label>轮数<input name="maxRounds" type="number" min="2" max="${GATHER_MAX_ROUNDS}" step="1" value="${esc(String(draft.maxRounds || GATHER_PLACES[draft.place]?.rounds || 30))}" />
+            <small class="muted">2～${GATHER_MAX_ROUNDS}，到点会先停下，可以再加轮</small></label>
           <label class="gather-person${draft.autoStart ? " on" : ""}" style="align-self:flex-start">
             <input type="checkbox" name="autoStart" ${draft.autoStart ? "checked" : ""} />
             <span>开场后自动接话</span>
@@ -3828,6 +3835,23 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
+  if (target.hasAttribute("data-gather-add-rounds")) {
+    if (!state.gatheringId || state.gatheringBusy) return;
+    try {
+      state.gatheringDetail = await run("加轮", () => invoke(METHODS.gatheringsAddRounds, {
+        companyId: state.companyId,
+        gatheringId: state.gatheringId,
+        extra: GATHER_EXTRA_ROUNDS,
+      }));
+      await loadGatherings({ quiet: true });
+      const g = state.gatheringDetail?.gathering;
+      toast(g ? `已加到 ${g.maxRounds} 轮，点「继续」或「自动接话」接着聊` : "已加轮");
+      renderGatherings();
+    } catch {
+      /* run() already toasted */
+    }
+    return;
+  }
   if (target.hasAttribute("data-gather-resume")) {
     if (!state.gatheringId || state.gatheringBusy || state.gatheringAuto) return;
     try {
@@ -4385,9 +4409,12 @@ document.addEventListener("submit", async (event) => {
     const hostEmployeeId = form.elements.hostEmployeeId.value || "";
     const autoStart = Boolean(form.elements.autoStart?.checked);
     const participantIds = state.gatherDraft.participantIds || [];
+    const maxRounds = Number(form.elements.maxRounds?.value);
     if (participantIds.length < 2) return toast("至少选 2 人", true);
-    if (participantIds.length > 5) return toast("最多 5 人", true);
     if (!topic) return toast("先写主题或开场", true);
+    if (!Number.isInteger(maxRounds) || maxRounds < 2 || maxRounds > GATHER_MAX_ROUNDS) {
+      return toast(`轮数填 2～${GATHER_MAX_ROUNDS} 之间的整数`, true);
+    }
     state.gatherDraft = { ...state.gatherDraft, place, topicMode, topic, hostEmployeeId, autoStart };
     state.gatheringBusy = true;
     renderGatherings();
@@ -4399,6 +4426,7 @@ document.addEventListener("submit", async (event) => {
         topic,
         participantIds,
         hostEmployeeId: hostEmployeeId || undefined,
+        maxRounds,
       }));
       state.gatheringId = created.gathering.id;
       state.gatheringDetail = created;
@@ -4758,11 +4786,6 @@ document.addEventListener("change", (event) => {
     const checked = target.checked;
     const set = new Set(state.gatherDraft.participantIds || []);
     if (checked) {
-      if (set.size >= 5) {
-        target.checked = false;
-        toast("一场最多 5 人", true);
-        return;
-      }
       set.add(id);
     } else {
       set.delete(id);
@@ -4780,6 +4803,7 @@ document.addEventListener("change", (event) => {
       state.gatherDraft.topic = form.elements.topic.value;
       state.gatherDraft.hostEmployeeId = form.elements.hostEmployeeId.value || "";
       state.gatherDraft.autoStart = Boolean(form.elements.autoStart?.checked);
+      if (target.name === "maxRounds") state.gatherDraft.maxRounds = form.elements.maxRounds.value;
       if (target.name === "topicMode" || target.name === "place" || target.name === "hostEmployeeId" || target.name === "autoStart") {
         renderGatherings();
       }

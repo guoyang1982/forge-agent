@@ -379,6 +379,22 @@ describe("company module", () => {
     expect(wake.calls).toBe(1);
   });
 
+  it("opens a gathering with many people and a chosen round count, then adds rounds", async () => {
+    const { router, company } = companyRouterFixture();
+    const created = company.companies.create({ name: "曜石" });
+    const ids = Array.from({ length: 6 }, () => hireEmployee(company, created.id).id);
+    const opened = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE, {
+      companyId: created.id, place: "meeting_room", topicMode: "fixed", topic: "全员对齐",
+      participantIds: ids, maxRounds: 40,
+    }, rpcContext()) as { gathering: { id: string; maxRounds: number; participantIds: string[] } };
+    expect(opened.gathering.participantIds).toHaveLength(6);
+    expect(opened.gathering.maxRounds).toBe(40);
+    const extended = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_ADD_ROUNDS, {
+      companyId: created.id, gatheringId: opened.gathering.id, extra: 10,
+    }, rpcContext()) as { gathering: { maxRounds: number } };
+    expect(extended.gathering.maxRounds).toBe(50);
+  });
+
   it("onboards an employee with a talent snapshot and no workspace grants", async () => {
     const { router, company } = companyRouterFixture({
       models: [{ id: "ibrain", name: "gpt-5.5", provider: "openai" }],

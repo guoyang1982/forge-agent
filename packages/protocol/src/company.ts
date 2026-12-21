@@ -190,6 +190,7 @@ export const DAEMON_COMPANY_METHODS = {
   GATHERINGS_STOP: "company.gatherings.stop",
   GATHERINGS_PAUSE: "company.gatherings.pause",
   GATHERINGS_RESUME: "company.gatherings.resume",
+  GATHERINGS_ADD_ROUNDS: "company.gatherings.addRounds",
 } as const;
 
 /** Template availability is separate from production orchestration support. */
