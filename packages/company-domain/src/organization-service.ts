@@ -4,6 +4,7 @@ import {
   listRecentEmployeeMemories,
   type EmployeeMemory,
 } from "./employee-memory.js";
+import { normalizePersona, parsePersonaJson, type EmployeePersona } from "./employee-persona.js";
 import { newCompanyId } from "./ids.js";
 
 export type Department = {
@@ -82,6 +83,7 @@ export type OrganizationTree = {
       profile?: EmployeeProfile;
       workspaces: EmployeeWorkspaceGrant[];
       memories: EmployeeMemory[];
+      persona: EmployeePersona;
     }
   >;
 };
@@ -452,6 +454,7 @@ export class OrganizationService {
     positionId: string;
     managerEmployeeId?: string;
     autonomyLevel: 0 | 1 | 2 | 3 | 4;
+    persona?: unknown;
   }): Employee & { employment: Employment } {
     const employee: Employee = {
       id: newCompanyId("emp"),
@@ -484,11 +487,16 @@ export class OrganizationService {
       this.db
         .prepare(
           `INSERT INTO company_employees
-            (id, company_id, display_name, version, created_at, updated_at)
+            (id, company_id, display_name, persona_json, version, created_at, updated_at)
           VALUES
-            (@id, @companyId, @displayName, @version, @createdAt, @updatedAt)`,
+            (@id, @companyId, @displayName, @personaJson, @version, @createdAt, @updatedAt)`,
         )
-        .run({ ...employee, createdAt: now, updatedAt: now });
+        .run({
+          ...employee,
+          personaJson: JSON.stringify(normalizePersona(input.persona)),
+          createdAt: now,
+          updatedAt: now,
+        });
       this.db
         .prepare(
           `INSERT INTO company_employments
@@ -519,6 +527,25 @@ export class OrganizationService {
     })();
 
     return { ...employee, employment };
+  }
+
+  setPersona(input: {
+    companyId: string;
+    employeeId: string;
+    persona: unknown;
+  }): EmployeePersona {
+    const persona = normalizePersona(input.persona);
+    const result = this.db
+      .prepare(
+        `UPDATE company_employees
+        SET persona_json = ?, version = version + 1, updated_at = ?
+        WHERE company_id = ? AND id = ?`,
+      )
+      .run(JSON.stringify(persona), this.clock.now(), input.companyId, input.employeeId);
+    if (result.changes === 0) {
+      throw new Error("employee not found");
+    }
+    return persona;
   }
 
   bindCapability(input: {
@@ -669,6 +696,7 @@ export class OrganizationService {
       .prepare(
         `SELECT employee.id, employee.company_id AS companyId,
           employee.display_name AS displayName, employee.version,
+          employee.persona_json AS personaJson,
           employment.position_id AS positionId, employment.status,
           employment.autonomy_level AS autonomyLevel,
           reporting.manager_employee_id AS managerEmployeeId
@@ -682,7 +710,7 @@ export class OrganizationService {
         WHERE employee.company_id = ?
         ORDER BY employee.created_at, employee.id`,
       )
-      .all(companyId) as OrganizationTree["employees"];
+      .all(companyId) as Array<Omit<OrganizationTree["employees"][number], "persona" | "profile" | "workspaces" | "memories"> & { personaJson: string | null }>;
     const profiles = this.db
       .prepare(
         `SELECT employee_id AS employeeId, talent_template_id AS talentTemplateId,
@@ -777,8 +805,9 @@ export class OrganizationService {
     return {
       departments,
       positions,
-      employees: employees.map((employee) => ({
+      employees: employees.map(({ personaJson, ...employee }) => ({
         ...employee,
+        persona: parsePersonaJson(personaJson),
         profile: profileByEmployee.get(employee.id),
         workspaces: workspacesByEmployee.get(employee.id) || [],
         memories: memoriesByEmployee.get(employee.id) || [],

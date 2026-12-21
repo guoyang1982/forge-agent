@@ -59,6 +59,8 @@ import {
   type FlowSplitStatus,
   type FlowStep,
   OPERATING_SEATS,
+  PERSONA_OPTIONS,
+  personaPromptBlock,
   hasUiRestoreFigmaSkill,
   parseSelectedStyleTheme,
   talentTemplateIdForSeatTitle,
@@ -307,6 +309,8 @@ export function createCompanyModule(options: {
         offboardEmployee(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_SET_AUTONOMY, (params) =>
         setEmployeeAutonomy(context, params));
+      register(DAEMON_COMPANY_METHODS.EMPLOYEES_SET_PERSONA, (params) =>
+        setEmployeePersona(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_MOVE_DEPARTMENT, (params) =>
         moveEmployeeDepartment(context, params));
       register(DAEMON_COMPANY_METHODS.EMPLOYEES_GRANT_DEFAULT_WORKSPACE, (params) =>
@@ -1096,6 +1100,7 @@ async function onboardOptions(context: ForgeDaemonContext, companyId: string) {
       { id: "claude", label: "Claude Code", models: runtimeModels.claude },
     ],
     workspaces: listCoreWorkspaces(context),
+    persona: PERSONA_OPTIONS,
   };
 }
 
@@ -1170,6 +1175,20 @@ function setEmployeeAutonomy(context: ForgeDaemonContext, params: Params) {
   });
 }
 
+function setEmployeePersona(context: ForgeDaemonContext, params: Params) {
+  const raw = params.persona;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) invalidRequest("persona must be an object");
+  const companyId = companyIdParam(params);
+  const employeeId = stringParam(params, "employeeId");
+  try {
+    const persona = context.company.org.setPersona({ companyId, employeeId, persona: raw });
+    return { employeeId, persona };
+  } catch (error) {
+    if (error instanceof Error && error.message === "employee not found") invalidRequest("employee not found");
+    throw error;
+  }
+}
+
 function moveEmployeeDepartment(context: ForgeDaemonContext, params: Params) {
   return context.company.org.moveEmployeeDepartment({
     companyId: companyIdParam(params),
@@ -1194,6 +1213,7 @@ async function onboardEmployee(context: ForgeDaemonContext, params: Params) {
       positionId: stringParam(params, "positionId"),
       managerEmployeeId: optionalStringParam(params, "managerEmployeeId"),
       autonomyLevel,
+      persona: params.persona,
     });
     const binding = bindEmployeeKit(context, {
       companyId,
@@ -3075,6 +3095,7 @@ async function assignEmployeeWork(
         description: `公司循环任务 ${created.workItemId}`,
         prompt: [
           `你是数字员工「${employee.displayName}」。这是负责人安排的循环任务，到点执行一次并写清结果。`,
+          personaPromptBlock(employee.persona),
           "不要停下来问确认。",
           `任务：${title}`,
           brief === title ? "" : brief,
@@ -4516,6 +4537,7 @@ async function employeeReply(
     ...(capability.role ? [`人才包角色：${capability.role}`] : []),
     ...(capability.skills.length ? [`技能包：${capability.skills.join("、")}`] : []),
     ...(capability.systemPrompt ? ["", "## 你的工作要求", clip(capability.systemPrompt, 2_000)] : []),
+    ...(employee ? ["", personaPromptBlock(employee.persona)].filter((part) => part !== "") : []),
     "",
     "## 工作项",
     `标题：${item.title}`,

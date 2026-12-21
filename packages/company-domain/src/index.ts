@@ -279,3 +279,13 @@ export {
   type StepOutputStatus,
   type WorkMaterial,
 } from "./lifecycle-store.js";
+export {
+  EMPTY_PERSONA,
+  PERSONA_OPTIONS,
+  isPersonaEmpty,
+  normalizePersona,
+  parsePersonaJson,
+  personaPromptBlock,
+  personaPronoun,
+} from "./employee-persona.js";
+export type { EmployeeGender, EmployeePersona } from "./employee-persona.js";

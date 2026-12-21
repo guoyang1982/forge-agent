@@ -186,7 +186,7 @@
               </div>
               <div class="work-assign-actions">
                 <button class="btn ghost" type="button" data-work-assign-cancel>取消</button>
-                <button class="btn primary" type="submit" id="workAssignSubmit">交给他</button>
+                <button class="btn primary" type="submit" id="workAssignSubmit">交给 TA</button>
               </div>
             </form>
             <div class="org-people">
@@ -231,6 +231,11 @@
                   </div>
                   <p class="muted small">改部门会带走当前岗位。L3、L4 不在这里开放。</p>
                 </form>
+                <form id="personaForm" class="stack persona-form">
+                  <fieldset id="editPersona" class="persona-fields"><legend>人设</legend></fieldset>
+                  <p class="muted small">人设只影响 TA 的说话方式和做事风格（聚会、讨论、定时汇报），不改变事实、权限和交付要求。</p>
+                  <div class="row"><button class="btn primary" type="submit">保存人设</button></div>
+                </form>
               </aside>
             </div>
           </div>
@@ -267,6 +272,7 @@
                   <fieldset id="hireWorkspaces">
                     <legend>工作目录</legend>
                   </fieldset>
+                  <fieldset id="hirePersona" class="persona-fields"><legend>人设（可选）</legend></fieldset>
                   <div class="row"><button class="btn primary" type="submit">入职</button></div>
                 </form>
               </section>
