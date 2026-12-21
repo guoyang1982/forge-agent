@@ -17,6 +17,7 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.employees.bind",
   "company.employees.offboard",
   "company.employees.setAutonomy",
+  "company.employees.setPersona",
   "company.employees.moveDepartment",
   "company.employees.grantDefaultWorkspace",
   "company.goals.list",
