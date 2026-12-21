@@ -82,6 +82,7 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.gatherings.stop",
   "company.gatherings.pause",
   "company.gatherings.resume",
+  "company.gatherings.addRounds",
 ]);
 
 export type CompanyIpc = {

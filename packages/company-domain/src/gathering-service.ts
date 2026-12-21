@@ -49,21 +49,26 @@ export const GATHERING_PLACES: Record<
 > = {
   meeting_room: {
     label: "会议室",
-    maxRounds: 10,
+    maxRounds: 30,
     tone: "正式对齐：把事情说清楚、可推进；语气稳一点，但仍是当面商量，不是念稿汇报。",
   },
   tea_room: {
     label: "茶水间",
-    maxRounds: 6,
+    maxRounds: 20,
     tone: "摸杯水闲聊：更松、更短、可岔题；像真人聊天，不要开会腔。",
   },
 };
 
 const MIN_PARTICIPANTS = 2;
-const MAX_PARTICIPANTS = 5;
+export const GATHERING_MIN_ROUNDS = 2;
+export const GATHERING_MAX_ROUNDS = 200;
 const MAX_TOPIC = 400;
 const MAX_BODY = 2_000;
-const MAX_TURNS = 200;
+const MAX_TURNS = 500;
+
+function clampRounds(value: number): number {
+  return Math.min(GATHERING_MAX_ROUNDS, Math.max(GATHERING_MIN_ROUNDS, Math.floor(value)));
+}
 
 export class GatheringError extends Error {
   constructor(message: string) {
@@ -195,10 +200,10 @@ export class GatheringService {
       .prepare(
         `SELECT ${TURN_COLUMNS} FROM company_gathering_turns
          WHERE gathering_id = ? AND company_id = ?
-         ORDER BY round ASC, created_at ASC, rowid ASC LIMIT ?`,
+         ORDER BY round DESC, created_at DESC, rowid DESC LIMIT ?`,
       )
       .all(gatheringId, companyId, limit) as TurnRow[];
-    return rows.map(toTurn);
+    return rows.reverse().map(toTurn);
   }
 
   create(input: {
@@ -222,8 +227,8 @@ export class GatheringService {
       throw new GatheringError(`topic must be 1-${MAX_TOPIC} characters`);
     }
     const unique = [...new Set(input.participantIds.map((id) => String(id || "").trim()).filter(Boolean))];
-    if (unique.length < MIN_PARTICIPANTS || unique.length > MAX_PARTICIPANTS) {
-      throw new GatheringError(`pick ${MIN_PARTICIPANTS}-${MAX_PARTICIPANTS} participants`);
+    if (unique.length < MIN_PARTICIPANTS) {
+      throw new GatheringError(`pick at least ${MIN_PARTICIPANTS} participants`);
     }
     for (const employeeId of unique) {
       const active = this.db
@@ -241,10 +246,7 @@ export class GatheringService {
       throw new GatheringError("host id required");
     }
     const placeMeta = GATHERING_PLACES[input.place];
-    const maxRounds = Math.min(
-      20,
-      Math.max(2, Number(input.maxRounds) || placeMeta.maxRounds),
-    );
+    const maxRounds = clampRounds(Number(input.maxRounds) || placeMeta.maxRounds);
     const now = this.clock.now();
     const id = newCompanyId("gathering");
     this.db
@@ -351,6 +353,21 @@ export class GatheringService {
     this.db
       .prepare(`UPDATE company_gatherings SET status = ?, updated_at = ? WHERE id = ? AND company_id = ?`)
       .run(status, this.clock.now(), gatheringId, companyId);
+    return this.get(companyId, gatheringId);
+  }
+
+  addRounds(companyId: string, gatheringId: string, extra: number): Gathering {
+    const gathering = this.get(companyId, gatheringId);
+    if (gathering.status === "done") throw new GatheringError("gathering is done");
+    const add = Math.floor(Number(extra));
+    if (!Number.isFinite(add) || add < 1) throw new GatheringError("extra rounds must be at least 1");
+    const maxRounds = clampRounds(Math.max(gathering.maxRounds, gathering.roundCount) + add);
+    if (maxRounds <= gathering.maxRounds) {
+      throw new GatheringError(`max rounds is already ${GATHERING_MAX_ROUNDS}`);
+    }
+    this.db
+      .prepare(`UPDATE company_gatherings SET max_rounds = ?, updated_at = ? WHERE id = ? AND company_id = ?`)
+      .run(maxRounds, this.clock.now(), gatheringId, companyId);
     return this.get(companyId, gatheringId);
   }
 

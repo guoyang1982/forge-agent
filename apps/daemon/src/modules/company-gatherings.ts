@@ -350,7 +350,7 @@ async function tickOnce(
         speakerKind: "system",
         speakerId: "system",
         speakerName: "会场",
-        body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里，点「叫停并出纪要」再生成纪要。`,
+        body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里：想接着聊点「再加 10 轮」，要收尾点「叫停并出纪要」。`,
         bumpRound: false,
       });
       gathering = service.setStatus(companyId, gatheringId, "paused");
@@ -400,7 +400,7 @@ async function tickOnce(
           speakerKind: "system",
           speakerId: "system",
           speakerName: "会场",
-          body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里，点「叫停并出纪要」再生成纪要。`,
+          body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里：想接着聊点「再加 10 轮」，要收尾点「叫停并出纪要」。`,
           bumpRound: false,
         });
         gathering = service.setStatus(companyId, gatheringId, "paused");
@@ -550,6 +550,18 @@ export function registerGatheringMethods(
       const companyId = companyIdParam(params);
       const gatheringId = stringParam(params, "gatheringId");
       const gathering = gatherings(context).setStatus(companyId, gatheringId, "live");
+      return view(gathering, gatherings(context).turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_ADD_ROUNDS, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const extra = typeof params.extra === "number" ? params.extra : 10;
+      const gathering = gatherings(context).addRounds(companyId, gatheringId, extra);
       return view(gathering, gatherings(context).turns(companyId, gatheringId));
     } catch (error) {
       wrapGatheringError(error);
