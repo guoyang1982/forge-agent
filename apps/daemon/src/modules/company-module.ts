@@ -123,6 +123,7 @@ import {
   expandBuildCodeTweakReason,
   expandUiDesignTweakReason,
   formatEmployeeReport,
+  formatFailureReport,
   formatSplitProgressSummary,
   isBuildCodePureQuestion,
   isUiDesignPureQuestion,
@@ -3583,11 +3584,11 @@ async function notifySplitChildRunOutcome(
     });
   } else {
     const reason = extractRunFailureReason(context, runId);
-    body = formatEmployeeReport({
-      headline: `「${childName}」子任务这轮没有完成（${taskBit || "开发子任务"}）`,
-      summary: [reason || "执行失败，状态已标为待修。", dashboard].filter(Boolean).join(" "),
-      next: "修好后我会再交一版汇报。",
-      actions: ["回「改下吧」重跑该子任务", "说明怎么处理", "点「重试／退回重写」"],
+    body = formatFailureReport({
+      headline: `「${childName}」子任务这一轮我没能做完（${taskBit || "开发子任务"}）`,
+      reason,
+      extra: [`这个子任务已标为待修。`, dashboard].filter(Boolean).join(" "),
+      actions: ["回「改下吧」让我重跑该子任务", "说明怎么处理", "点「重试／退回重写」"],
       marker,
     });
   }
