@@ -7,6 +7,8 @@ import {
   expandBuildCodeTweakReason,
   expandUiDesignTweakReason,
   formatEmployeeReport,
+  formatFailureReport,
+  humanizeRunFailure,
   formatSplitProgressSummary,
   handoffNextActionForBody,
   isBuildCodePureQuestion,
@@ -349,5 +351,38 @@ describe("company chat intent — employee report helpers", () => {
       nextStepName: "审查",
       hasSplitPending: true,
     })).toMatch(/启动后端|打开预览|验收子任务/);
+  });
+});
+
+describe("company chat intent — warm failure reports", () => {
+  it("explains common failures in plain language and keeps the raw error as detail", () => {
+    expect(humanizeRunFailure("daemon restarted during agent step").plain).toContain("重启");
+    expect(humanizeRunFailure("Request timed out after 60s").plain).toContain("没有回应");
+    expect(humanizeRunFailure("HTTP 429 rate limit").plain).toContain("限流");
+    expect(humanizeRunFailure("401 Unauthorized").cause).toBe("config");
+    expect(humanizeRunFailure("something odd").plain).toBe("执行中出了点问题");
+    expect(humanizeRunFailure("").plain).toContain("没留下更多线索");
+  });
+
+  it("writes in first person with suggested actions and the marker", () => {
+    const text = formatFailureReport({
+      headline: "「处理结果」这一轮我没能做完（处理）",
+      reason: "daemon restarted during agent step",
+      actions: ["回「改下吧」让我重跑"],
+      marker: "run-failed:run_1",
+    });
+    expect(text).toContain("这一轮我没能做完");
+    expect(text).toContain("刚才服务中途重启了");
+    expect(text).toContain("我可以直接重跑");
+    expect(text).toContain("你可以：回「改下吧」让我重跑");
+    expect(text).toContain("（原始信息：daemon restarted during agent step）");
+    expect(text).toContain("<!-- run-failed:run_1 -->");
+    expect(text).not.toContain("结论：");
+  });
+
+  it("asks the owner to check config instead of promising a retry", () => {
+    const text = formatFailureReport({ headline: "h", reason: "invalid api key" });
+    expect(text).toContain("需要你先看一下模型配置");
+    expect(text).not.toContain("我可以直接重跑");
   });
 });
