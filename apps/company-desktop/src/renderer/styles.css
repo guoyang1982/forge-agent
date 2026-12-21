@@ -960,6 +960,10 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 .gather-turn.system .body { background: transparent; border-style: dashed; color: var(--muted); }
 .gather-turn.human .body { background: var(--surface); border-color: var(--line); }
 .gather-turn.employee .body { background: var(--accent-wash); border-color: var(--accent-soft); }
+.gather-turn.brief { margin-left: 28px; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; }
+.gather-turn.brief .avatar { transform: scale(0.8); transform-origin: top left; }
+.gather-turn.brief .meta { margin-bottom: 2px; font-size: 12px; }
+.gather-turn.brief .body { padding: 5px 9px; background: var(--surface); border-style: dashed; font-size: 13px; }
 .gather-composer {
   display: flex; flex-direction: column; gap: 8px;
   padding: 12px 16px; border-top: 1px solid var(--line-soft); background: var(--surface);

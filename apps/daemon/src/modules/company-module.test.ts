@@ -395,6 +395,40 @@ describe("company module", () => {
     expect(extended.gathering.maxRounds).toBe(50);
   });
 
+  it("lets a colleague cut in and lets a speaker pass without using a round", async () => {
+    const prompts: string[] = [];
+    const longReply = "我觉得这个事先把范围定清楚，再看排期和验收，不然后面每个环节都会反复返工，大家都累。另外还得提前把依赖方拉进来一起对一遍，别到最后才发现有人没同步，那时候再改就很被动了。";
+    const { router, company } = companyRouterFixture({
+      generateDraft: async (prompt) => {
+        prompts.push(prompt);
+        if (prompt.includes("你正在")) return "等下，我补一句，这个风险别漏了";
+        if (prompt.includes("如果这时候你确实没有要补充的")) {
+          const regular = prompts.filter((p) => p.includes("这是第")).length;
+          return regular >= 3 ? "【略】点点头，没补充" : longReply;
+        }
+        return longReply;
+      },
+    });
+    const created = company.companies.create({ name: "曜石" });
+    const ids = Array.from({ length: 3 }, () => hireEmployee(company, created.id).id);
+    const opened = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE, {
+      companyId: created.id, place: "tea_room", topicMode: "open", topic: "闲聊", participantIds: ids,
+    }, rpcContext()) as { gathering: { id: string } };
+    const tick = () => router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_TICK, {
+      companyId: created.id, gatheringId: opened.gathering.id, count: 1,
+    }, rpcContext()) as Promise<{ gathering: { roundCount: number }; turns: Array<{ round: number; body: string; speakerKind: string }> }>;
+    await tick();
+    await tick();
+    const third = await tick();
+    const spoken = third.turns.filter((t) => t.speakerKind === "employee");
+    const cutIn = spoken.find((t) => t.body.includes("补一句"));
+    expect(cutIn).toBeTruthy();
+    expect(cutIn?.round).toBe(2);
+    expect(spoken.some((t) => t.body.includes("没补充") && t.round === 2)).toBe(true);
+    expect(third.gathering.roundCount).toBe(2);
+    expect(prompts.some((p) => p.includes("插了一句"))).toBe(true);
+  }, 30_000);
+
   it("onboards an employee with a talent snapshot and no workspace grants", async () => {
     const { router, company } = companyRouterFixture({
       models: [{ id: "ibrain", name: "gpt-5.5", provider: "openai" }],

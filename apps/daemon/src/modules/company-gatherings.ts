@@ -2,8 +2,11 @@ import {
   GATHERING_PLACES,
   GatheringError,
   GatheringService,
+  briefTurnFlags,
+  pickGatheringInterjector,
   pickNextGatheringSpeaker,
   personaPromptBlock,
+  trailingBriefCount,
   type Gathering,
   type GatheringOutcome,
   type GatheringPlace,
@@ -173,6 +176,7 @@ async function speakAsEmployee(
   gathering: Gathering,
   turns: GatheringTurn[],
   employeeId: string,
+  options: { allowPass?: boolean } = {},
 ): Promise<GatheringTurn> {
   const tree = context.company.org.tree(gathering.companyId);
   const employee = tree.employees.find((entry) => entry.id === employeeId);
@@ -195,7 +199,17 @@ async function speakAsEmployee(
       const peerTitle = employeeTitle(context, gathering.companyId, id);
       return `${peer?.displayName || id}（${peerTitle}）`;
     });
-  const lastHumanOrPeer = [...turns].reverse().find((turn) => turn.speakerKind !== "system");
+  const flags = briefTurnFlags(turns);
+  const lastIndex = (() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]!.speakerKind !== "system" && !flags[i]) return i;
+    }
+    return -1;
+  })();
+  const lastHumanOrPeer = lastIndex >= 0 ? turns[lastIndex] : undefined;
+  const cutIns = turns
+    .slice(lastIndex + 1)
+    .filter((turn, i) => turn.speakerKind !== "system" && flags[lastIndex + 1 + i] && turn.speakerId !== employeeId);
   const prompt = [
     `你是「${employee.displayName}」，岗位：${title}。现在在${place.label}里发言。`,
     `氛围：${place.tone}`,
@@ -215,7 +229,11 @@ async function speakAsEmployee(
     "",
     "## 你这一轮怎么说",
     lastHumanOrPeer
-      ? `先回应「${lastHumanOrPeer.speakerName}」刚说的内容，再给出你的看法。`
+      ? `先回应「${lastHumanOrPeer.speakerName}」刚说的内容，再给出你的看法。${
+        cutIns.length
+          ? `中途${cutIns.map((turn) => `${turn.speakerName}插了一句「${clip(turn.body, 60)}」`).join("，")}，顺带自然地接一下。`
+          : ""
+      }`
       : formal
         ? "你先开口，用一两句点明议题里最该先对齐的点。"
         : "你先开口，随便抛个真实的感受或近况。",
@@ -234,9 +252,24 @@ async function speakAsEmployee(
     "需要别人接着谈时，自然地 @一位同事；优先点发言少、又跟眼前这话相关的人，别两个人来回互@。",
     "不要声称已经改好代码、文档或办完了工作。",
     `这是第 ${gathering.roundCount + 1}/${gathering.maxRounds} 轮。`,
+    ...(options.allowPass
+      ? [`如果这时候你确实没有要补充的，只回一行：${PASS_MARK}加一小句反应（例如「${PASS_MARK}点点头，没补充」「${PASS_MARK}同意前面说的」），不要硬凑一段。有想说的就正常说。`]
+      : []),
   ].join("\n");
   const text = (await deps.generateDraft(prompt, capability.modelProfileId)).trim();
   if (!text) throw new RpcFaultError(rpcFault("INTERNAL_ERROR", "empty gathering reply"));
+  if (options.allowPass && text.startsWith(PASS_MARK)) {
+    const remark = text.slice(PASS_MARK.length).replace(/^[：:\s]+/, "").trim();
+    return gatherings(context).addTurn({
+      companyId: gathering.companyId,
+      gatheringId: gathering.id,
+      speakerKind: "employee",
+      speakerId: employeeId,
+      speakerName: employee.displayName,
+      body: clip(remark || "（点点头，没补充）", 80),
+      bumpRound: false,
+    });
+  }
   return gatherings(context).addTurn({
     companyId: gathering.companyId,
     gatheringId: gathering.id,
@@ -245,6 +278,57 @@ async function speakAsEmployee(
     speakerName: employee.displayName,
     body: clip(text, casual ? 420 : 800),
   });
+}
+
+const PASS_MARK = "【略】";
+/** After this many brief remarks in a row, the next speaker must say something real. */
+const MAX_BRIEF_STREAK = 2;
+
+/**
+ * One short cut-in from someone who is not next to speak. Returns null when the
+ * model has nothing to add (or fails): an interjection never blocks the room.
+ */
+async function interjectAsEmployee(
+  context: ForgeDaemonContext,
+  deps: GatheringModuleDeps,
+  gathering: Gathering,
+  turns: GatheringTurn[],
+  employeeId: string,
+): Promise<GatheringTurn | null> {
+  const tree = context.company.org.tree(gathering.companyId);
+  const employee = tree.employees.find((entry) => entry.id === employeeId);
+  if (!employee || employee.status !== "active") return null;
+  const title = employeeTitle(context, gathering.companyId, employeeId);
+  const place = GATHERING_PLACES[gathering.place];
+  const persona = personaPromptBlock(employee.persona);
+  const prompt = [
+    `你是「${employee.displayName}」，岗位：${title}。你正在${place.label}里听大家说话。`,
+    ...(persona ? [persona] : []),
+    gathering.topicMode === "open" ? `开场钩子：${gathering.topic}` : `议题：${gathering.topic}`,
+    "",
+    "## 会场记录",
+    ...transcriptLines(turns, 12),
+    "",
+    "## 现在",
+    "上一位刚说完，下一位还没开口。你可以忍不住插一句：打断、补一个关键点、纠正一个错处、或者附和一下都行。",
+    "要求：一句话，不超过 40 字，口语，不要 @人，不要开场白，不要复述别人的话。",
+    `如果你其实没什么好插的，只回「${PASS_MARK}」两个字，别硬凑。`,
+  ].join("\n");
+  try {
+    const text = (await deps.generateDraft(prompt, (await deps.employeeCapability(employee)).modelProfileId)).trim();
+    if (!text || text.startsWith(PASS_MARK)) return null;
+    return gatherings(context).addTurn({
+      companyId: gathering.companyId,
+      gatheringId: gathering.id,
+      speakerKind: "employee",
+      speakerId: employeeId,
+      speakerName: employee.displayName,
+      body: clip(text, 120),
+      bumpRound: false,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function parseOutcomeJson(raw: string): GatheringOutcome | null {
@@ -386,11 +470,31 @@ async function tickOnce(
       preferId: want,
       excludeIds: [...skipped],
     });
+    const hostNudged = Boolean(want);
     want = undefined;
     if (!speakerId) break;
 
     try {
-      const turn = await speakAsEmployee(context, deps, gathering, turns, speakerId);
+      // A colleague may cut in with one short line before the next speaker.
+      // Skipped when the host picked the speaker, or after a retry.
+      if (!hostNudged && skipped.size === 0 && gathering.status === "live") {
+        const interjectorId = pickGatheringInterjector({
+          participantIds: gathering.participantIds,
+          nameById,
+          titleById,
+          turns,
+          nextSpeakerId: speakerId,
+          casual: !(gathering.place === "meeting_room" && gathering.topicMode === "fixed"),
+          roundCount: gathering.roundCount,
+        });
+        if (interjectorId) {
+          const cut = await interjectAsEmployee(context, deps, gathering, turns, interjectorId);
+          if (cut) turns = service.turns(companyId, gatheringId);
+        }
+      }
+      const turn = await speakAsEmployee(context, deps, gathering, turns, speakerId, {
+        allowPass: trailingBriefCount(turns) < MAX_BRIEF_STREAK,
+      });
       gathering = service.get(companyId, gatheringId);
       let nextTurns = service.turns(companyId, gatheringId);
       if (gathering.roundCount >= gathering.maxRounds && gathering.status === "live") {

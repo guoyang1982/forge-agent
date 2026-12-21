@@ -44,6 +44,9 @@ export {
 export { WorkService } from "./work-service.js";
 export { CommentService, type WorkComment, type WorkCommentKind } from "./comment-service.js";
 export {
+  briefTurnFlags,
+  pickGatheringInterjector,
+  trailingBriefCount,
   GATHERING_MAX_ROUNDS,
   GATHERING_MIN_ROUNDS,
   GATHERING_PLACES,

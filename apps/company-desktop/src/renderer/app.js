@@ -62,6 +62,16 @@ const GATHER_PLACES = {
   meeting_room: { label: "会议室", hint: "正式对齐、谈需求", rounds: 30 },
   tea_room: { label: "茶水间", hint: "轻松闲聊", rounds: 20 },
 };
+/** Short remarks (cut-ins, "no add") keep the round of the turn before them. */
+function gatherBriefFlags(turns) {
+  let prevRound = null;
+  return turns.map((t) => {
+    if (t.speakerKind === "system") return false;
+    const brief = t.speakerKind === "employee" && prevRound !== null && t.round === prevRound;
+    prevRound = t.round ?? prevRound;
+    return brief;
+  });
+}
 const GATHER_MAX_ROUNDS = 200;
 const GATHER_EXTRA_ROUNDS = 10;
 const GATHER_STATUS = { live: "进行中", paused: "已暂停", done: "已结束" };
@@ -2625,12 +2635,14 @@ function renderGatherings() {
         return person ? avatarHtml(person.displayName, positionOf(person)?.title || "") : "";
       })
       .join("");
-    const turnHtml = turns.map((t) => {
+    const briefFlags = gatherBriefFlags(turns);
+    const turnHtml = turns.map((t, i) => {
       const kind = t.speakerKind === "employee" ? "employee" : t.speakerKind === "human" ? "human" : "system";
       const face = t.speakerKind === "employee" || t.speakerKind === "human"
         ? avatarHtml(t.speakerName)
         : `<span class="avatar">场</span>`;
-      return `<div class="gather-turn ${kind}"><div>${face}</div><div><div class="meta"><b>${esc(t.speakerName)}</b><small class="muted">第 ${t.round || 0} 轮</small></div><div class="body">${esc(t.body)}</div></div></div>`;
+      const brief = briefFlags[i];
+      return `<div class="gather-turn ${kind}${brief ? " brief" : ""}"><div>${face}</div><div><div class="meta"><b>${esc(t.speakerName)}</b><small class="muted">${brief ? "插话" : `第 ${t.round || 0} 轮`}</small></div><div class="body">${esc(t.body)}</div></div></div>`;
     }).join("") || `<p class="muted small">还没有发言。</p>`;
     const outcome = gathering.outcome;
     const minutesCard = outcome

@@ -445,7 +445,7 @@ export function scoreGatheringSpeakers(input: {
   participantIds: string[];
   nameById: Record<string, string>;
   titleById?: Record<string, string>;
-  turns: Array<{ speakerKind: GatheringSpeakerKind; speakerId: string; body: string }>;
+  turns: Array<{ speakerKind: GatheringSpeakerKind; speakerId: string; body: string; round?: number }>;
   preferId?: string;
   excludeIds?: string[];
 }): GatheringSpeakerScore[] {
@@ -463,8 +463,15 @@ export function scoreGatheringSpeakers(input: {
   }
   const maxSpoke = Math.max(0, ...[...spokeCount.values()]);
 
-  const lastSpeak = [...input.turns].reverse().find((turn) => turn.speakerKind !== "system");
-  const lastBody = lastSpeak?.body || "";
+  // Brief remarks (cut-ins, "no add") should not steer who is addressed next.
+  const briefFlags = briefTurnFlags(input.turns);
+  let lastBody = "";
+  for (let i = input.turns.length - 1; i >= 0; i -= 1) {
+    if (input.turns[i]!.speakerKind !== "system" && !briefFlags[i]) {
+      lastBody = input.turns[i]!.body;
+      break;
+    }
+  }
 
   const slots = input.turns.filter(
     (turn) =>
@@ -505,10 +512,91 @@ export function pickNextGatheringSpeaker(input: {
   participantIds: string[];
   nameById: Record<string, string>;
   titleById?: Record<string, string>;
-  turns: Array<{ speakerKind: GatheringSpeakerKind; speakerId: string; body: string }>;
+  turns: Array<{ speakerKind: GatheringSpeakerKind; speakerId: string; body: string; round?: number }>;
   preferId?: string;
   excludeIds?: string[];
 }): string | null {
   const ranked = scoreGatheringSpeakers(input);
+  return ranked[0]?.id ?? null;
+}
+
+type TurnLike = { speakerKind: GatheringSpeakerKind; speakerId: string; body: string; round?: number };
+
+/**
+ * A "brief" turn is a short remark (interjection, nod, "no add") that did not
+ * advance the round counter: it carries the same round as the turn before it.
+ */
+export function briefTurnFlags(turns: Array<Pick<TurnLike, "speakerKind" | "round">>): boolean[] {
+  let prevRound: number | null = null;
+  return turns.map((turn) => {
+    if (turn.speakerKind === "system") return false;
+    const brief = turn.speakerKind === "employee" && prevRound !== null && turn.round === prevRound;
+    prevRound = turn.round ?? prevRound;
+    return brief;
+  });
+}
+
+/** How many of the latest non-system turns in a row were brief remarks. */
+export function trailingBriefCount(turns: Array<Pick<TurnLike, "speakerKind" | "round">>): number {
+  const flags = briefTurnFlags(turns);
+  let count = 0;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i]!.speakerKind === "system") continue;
+    if (!flags[i]) break;
+    count += 1;
+  }
+  return count;
+}
+
+const INTERJECT_MIN_BODY = 60;
+const INTERJECT_COOLDOWN = 3;
+const INTERJECT_RELEVANCE = 30;
+
+/**
+ * Someone who is not about to speak but may cut in with one short line.
+ * - Cooldown: nobody cuts in if a brief remark landed in the last few turns.
+ * - Needs a substantive last message, and never the last speaker or the next one.
+ * - Meeting room (fixed topic): only a colleague whose job is strongly tied to what was said.
+ * - Casual chat: the quietest colleague chips in about every third round.
+ */
+export function pickGatheringInterjector(input: {
+  participantIds: string[];
+  nameById: Record<string, string>;
+  titleById?: Record<string, string>;
+  turns: TurnLike[];
+  nextSpeakerId?: string | null;
+  casual: boolean;
+  roundCount: number;
+}): string | null {
+  const spoken = input.turns.filter((turn) => turn.speakerKind !== "system");
+  const last = spoken[spoken.length - 1];
+  if (!last || last.body.length < INTERJECT_MIN_BODY) return null;
+  const flags = briefTurnFlags(input.turns);
+  const spokenFlags = input.turns
+    .map((turn, i) => ({ turn, brief: flags[i] }))
+    .filter((entry) => entry.turn.speakerKind !== "system");
+  if (spokenFlags.slice(-INTERJECT_COOLDOWN).some((entry) => entry.brief)) return null;
+
+  const lastEmployeeId = [...spoken].reverse().find((turn) => turn.speakerKind === "employee")?.speakerId;
+  const candidates = input.participantIds.filter((id) => {
+    if (!id || id === input.nextSpeakerId || id === lastEmployeeId) return false;
+    const name = input.nameById[id] || id;
+    return !last.body.includes(`@${name}`);
+  });
+  if (!candidates.length) return null;
+
+  const counts = new Map<string, number>(input.participantIds.map((id) => [id, 0]));
+  for (const turn of spoken) {
+    if (turn.speakerKind === "employee") counts.set(turn.speakerId, (counts.get(turn.speakerId) || 0) + 1);
+  }
+
+  if (input.casual) {
+    if (input.roundCount % 3 !== 2) return null;
+    return [...candidates].sort((a, b) => (counts.get(a) || 0) - (counts.get(b) || 0) || a.localeCompare(b))[0] ?? null;
+  }
+  const ranked = candidates
+    .map((id) => ({ id, relevance: Math.round(gatheringTopicRelevance(last.body, input.titleById?.[id] || "") * 45) }))
+    .filter((entry) => entry.relevance >= INTERJECT_RELEVANCE)
+    .sort((a, b) => b.relevance - a.relevance || (counts.get(a.id) || 0) - (counts.get(b.id) || 0) || a.id.localeCompare(b.id));
   return ranked[0]?.id ?? null;
 }

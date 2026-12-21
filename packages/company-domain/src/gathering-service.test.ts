@@ -5,7 +5,10 @@ import { ForgeStore } from "@forge/store";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   GatheringService,
+  briefTurnFlags,
   gatheringTopicRelevance,
+  pickGatheringInterjector,
+  trailingBriefCount,
   pickNextGatheringSpeaker,
   scoreGatheringSpeakers,
 } from "./gathering-service.js";
@@ -247,5 +250,56 @@ describe("pickNextGatheringSpeaker", () => {
         ],
       }),
     ).toBe("c");
+  });
+});
+
+describe("brief remarks and interjections", () => {
+  const ids = ["a", "b", "c"];
+  const names = { a: "林川", b: "苏衡", c: "沈清" };
+  const titles = { a: "研发负责人", b: "产品助理", c: "质量负责人" };
+  const long = "验收标准和测试门禁要先对齐，不然回归用例和假绿风险没人兜底，后面返工会很重。另外工程侧的接口联调也得早点排上，不然最后几天会特别挤。";
+
+  it("treats a turn that kept the previous round as a brief remark", () => {
+    const turns = [
+      { speakerKind: "system" as const, speakerId: "s", body: "开场", round: 0 },
+      { speakerKind: "employee" as const, speakerId: "a", body: long, round: 1 },
+      { speakerKind: "employee" as const, speakerId: "c", body: "等等", round: 1 },
+      { speakerKind: "employee" as const, speakerId: "b", body: "也说一段", round: 2 },
+      { speakerKind: "employee" as const, speakerId: "a", body: "嗯", round: 2 },
+      { speakerKind: "employee" as const, speakerId: "c", body: "对", round: 2 },
+    ];
+    expect(briefTurnFlags(turns)).toEqual([false, false, true, false, true, true]);
+    expect(trailingBriefCount(turns)).toBe(2);
+    expect(trailingBriefCount(turns.slice(0, 4))).toBe(0);
+  });
+
+  it("lets a strongly related colleague cut in, but not the next or last speaker", () => {
+    const turns = [{ speakerKind: "employee" as const, speakerId: "a", body: long, round: 1 }];
+    const base = { participantIds: ids, nameById: names, titleById: titles, turns, casual: false, roundCount: 1 };
+    expect(pickGatheringInterjector({ ...base, nextSpeakerId: "b" })).toBe("c");
+    expect(pickGatheringInterjector({ ...base, nextSpeakerId: "c" })).toBeNull();
+    expect(pickGatheringInterjector({ ...base, nextSpeakerId: "b", turns: [{ ...turns[0]!, body: "好的。" }] })).toBeNull();
+    expect(pickGatheringInterjector({ ...base, nextSpeakerId: "b", turns: [{ ...turns[0]!, body: `${long}@沈清 你看？` }] })).toBeNull();
+  });
+
+  it("cools down after a brief remark and chips in on a cadence when casual", () => {
+    const cooled = [
+      { speakerKind: "employee" as const, speakerId: "b", body: long, round: 1 },
+      { speakerKind: "employee" as const, speakerId: "c", body: "等等", round: 1 },
+      { speakerKind: "employee" as const, speakerId: "a", body: long, round: 2 },
+    ];
+    expect(pickGatheringInterjector({ participantIds: ids, nameById: names, titleById: titles, turns: cooled, nextSpeakerId: "b", casual: false, roundCount: 2 })).toBeNull();
+    const chat = [{ speakerKind: "employee" as const, speakerId: "a", body: long, round: 2 }];
+    const casual = { participantIds: ids, nameById: names, titleById: titles, turns: chat, nextSpeakerId: "b", casual: true };
+    expect(pickGatheringInterjector({ ...casual, roundCount: 2 })).toBe("c");
+    expect(pickGatheringInterjector({ ...casual, roundCount: 3 })).toBeNull();
+  });
+
+  it("ignores brief remarks when deciding who is addressed next", () => {
+    const turns = [
+      { speakerKind: "employee" as const, speakerId: "a", body: "@苏衡 你来看下工程量？", round: 1 },
+      { speakerKind: "employee" as const, speakerId: "c", body: "哈哈对", round: 1 },
+    ];
+    expect(pickNextGatheringSpeaker({ participantIds: ids, nameById: names, titleById: titles, turns })).toBe("b");
   });
 });
