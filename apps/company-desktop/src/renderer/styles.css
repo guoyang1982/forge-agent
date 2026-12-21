@@ -80,6 +80,9 @@ a { color: var(--accent); }
 .brand { display: flex; gap: 10px; align-items: center; padding: 0 6px; }
 .brand strong { display: block; font-size: 14px; }
 .brand small { color: var(--muted); font-size: 12px; }
+.brand-btn { width: 100%; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; border-radius: 10px; padding: 6px; }
+.brand-btn:hover { background: var(--accent-wash); }
+.company-switch-list { grid-template-columns: 1fr; max-height: 240px; overflow-y: auto; }
 .mark {
   width: 32px; height: 32px; border-radius: 8px; background: var(--accent); color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 700;

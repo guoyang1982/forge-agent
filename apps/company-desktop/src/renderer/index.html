@@ -10,13 +10,13 @@
     <div class="shell">
       <nav class="rail" aria-label="主导航">
         <button type="button" class="rail-toggle" id="railToggle" title="收起/展开左侧导航" aria-label="收起左侧导航">‹</button>
-        <div class="brand">
+        <button type="button" class="brand brand-btn" id="companySwitchBtn" title="切换公司 / 新建公司" aria-haspopup="dialog">
           <span class="mark" id="brandMark">F</span>
           <div>
             <strong id="companyLabel">Forge Company</strong>
-            <small>数字公司</small>
+            <small>数字公司 · 切换 ▾</small>
           </div>
-        </div>
+        </button>
         <div class="nav-list">
           <button class="nav on" data-nav="overview" type="button"><span>总览</span><small id="navWaitingCount"></small></button>
           <button class="nav" data-nav="work" type="button"><span>工作</span><small id="navWorkCount"></small></button>
@@ -378,6 +378,21 @@
           <button type="button" class="btn" id="rewindCancel">取消</button>
         </div>
       </form>
+    </div>
+    <div id="companySwitchModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="companySwitchTitle">
+      <div class="modal-card">
+        <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px">
+          <h2 id="companySwitchTitle">切换公司</h2>
+          <button type="button" class="btn ghost" data-company-switch-close>关闭</button>
+        </div>
+        <div id="companySwitchList" class="choices company-switch-list"></div>
+        <h2 style="margin-top:6px">新建公司</h2>
+        <p class="muted small">新公司是空的，需要另外招聘员工、建项目；原有公司的数据不受影响。</p>
+        <form id="companySwitchCreateForm" class="row">
+          <label class="grow">公司名称<input name="name" required maxlength="80" placeholder="例如：曜石智能科技" /></label>
+          <button class="btn primary" type="submit">创建并切换</button>
+        </form>
+      </div>
     </div>
     <div id="gatherMinutesModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gatherMinutesTitle">
       <div class="modal-card gather-minutes-card-modal">

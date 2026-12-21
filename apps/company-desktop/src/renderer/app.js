@@ -421,6 +421,34 @@ async function showSetup() {
   setStatus(companies.length ? "选择一家公司" : "还没有公司");
 }
 
+async function openCompanySwitcher() {
+  const modal = $("#companySwitchModal");
+  const box = $("#companySwitchList");
+  modal.classList.remove("hidden");
+  box.textContent = "正在读取公司列表…";
+  try {
+    const listed = await api().invoke(METHODS.listCompanies, {});
+    const companies = Array.isArray(listed) ? listed : [];
+    box.innerHTML = companies.map((company) => {
+      const current = company.id === state.companyId;
+      return `<button type="button" class="choice" aria-pressed="${current}" data-switch-company="${esc(company.id)}" data-company-name="${esc(company.name)}"><b>${esc(company.name)}</b><span>${current ? "当前公司" : "切换到这家公司"}</span></button>`;
+    }).join("") || "还没有公司";
+  } catch (error) {
+    box.textContent = `读取失败：${errorMessage(error)}`;
+  }
+}
+
+function closeCompanySwitcher() {
+  $("#companySwitchModal")?.classList.add("hidden");
+}
+
+function switchToCompany(id, name) {
+  localStorage.setItem("forgeCompany.companyId", id);
+  localStorage.setItem("forgeCompany.companyName", name || "");
+  // Reload so per-company state (filters, open items, drafts) cannot leak across companies.
+  location.reload();
+}
+
 let loadAllSeq = 0;
 
 async function loadAll(options = {}) {
@@ -3643,6 +3671,19 @@ document.addEventListener("click", async (event) => {
     // Drag starts on pointerdown; ignore click.
     return;
   }
+  if (target.id === "companySwitchBtn" || target.closest?.("#companySwitchBtn")) {
+    void openCompanySwitcher();
+    return;
+  }
+  if (target.hasAttribute("data-company-switch-close")) {
+    closeCompanySwitcher();
+    return;
+  }
+  if (target.dataset.switchCompany) {
+    if (target.dataset.switchCompany === state.companyId) return closeCompanySwitcher();
+    switchToCompany(target.dataset.switchCompany, target.dataset.companyName);
+    return;
+  }
   if (target.dataset.openCompany) {
     state.companyId = target.dataset.openCompany;
     state.companyName = target.dataset.companyName || "";
@@ -4617,6 +4658,16 @@ $("#createCompanyForm").addEventListener("submit", async (event) => {
   } catch {}
 });
 
+$("#companySwitchCreateForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = event.currentTarget.elements.name.value.trim();
+  if (!name) return;
+  try {
+    const company = await run("创建公司", () => api().invoke(METHODS.createCompany, { name }));
+    switchToCompany(company.id || company.companyId, company.name || name);
+  } catch {}
+});
+
 $("#newItemBtn").addEventListener("click", () => {
   if (state.view === "newItem") return $("#newItemForm").elements.title.focus();
   openNewItem(state.view === "board" && state.project !== "all" ? state.project : "");
@@ -4774,6 +4825,11 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  const switcher = $("#companySwitchModal");
+  if (switcher && !switcher.classList.contains("hidden")) {
+    closeCompanySwitcher();
+    return;
+  }
   if (state.gatherMinutesOpen) {
     state.gatherMinutesOpen = false;
     renderGatherMinutesModal();
