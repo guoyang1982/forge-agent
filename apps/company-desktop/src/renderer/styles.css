@@ -994,3 +994,14 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
   .grid-main { grid-template-columns: 1fr; }
   .gather-layout { grid-template-columns: 1fr; }
 }
+
+/* employee persona */
+.persona-fields { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.persona-fields legend { padding: 0 6px; font-size: 12px; color: var(--muted); }
+.persona-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.persona-chip { display: inline-flex; align-items: center; cursor: pointer; }
+.persona-chip input { position: absolute; opacity: 0; pointer-events: none; }
+.persona-chip span { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--text-2); }
+.persona-chip input:checked + span { background: var(--accent-wash); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.persona-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.person-persona { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }

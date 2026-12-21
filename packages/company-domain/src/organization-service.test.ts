@@ -22,6 +22,45 @@ afterEach(() => {
 });
 
 describe("OrganizationService", () => {
+  it("stores a persona at hire time, updates it, and returns it in the tree", () => {
+    const { companies, org } = openServices();
+    const company = companies.create({ name: "曜石" });
+    const dept = org.createDepartment({ companyId: company.id, name: "产品部" });
+    const tmpl = org.createPositionTemplate({ companyId: company.id, name: "PD", charter: "x" });
+    const pos = org.createPosition({ companyId: company.id, departmentId: dept.id, templateId: tmpl.id, title: "产品总监" });
+    const emp = org.hire({
+      companyId: company.id,
+      displayName: "方夏",
+      positionId: pos.id,
+      autonomyLevel: 2,
+      persona: { gender: "female", traits: ["严谨细致"], voice: "简洁直接" },
+    });
+    expect(org.tree(company.id).employees[0].persona).toMatchObject({
+      gender: "female", traits: ["严谨细致"], voice: "简洁直接", bio: "",
+    });
+    const updated = org.setPersona({
+      companyId: company.id,
+      employeeId: emp.id,
+      persona: { gender: "male", quirk: "先喝口咖啡", traits: ["x"] },
+    });
+    expect(updated).toMatchObject({ gender: "male", quirk: "先喝口咖啡", traits: [] });
+    expect(org.tree(company.id).employees[0].persona.gender).toBe("male");
+    expect(() => org.setPersona({ companyId: company.id, employeeId: "missing", persona: {} }))
+      .toThrow("employee not found");
+  });
+
+  it("defaults to an unspecified persona for employees hired without one", () => {
+    const { companies, org } = openServices();
+    const company = companies.create({ name: "曜石" });
+    const dept = org.createDepartment({ companyId: company.id, name: "产品部" });
+    const tmpl = org.createPositionTemplate({ companyId: company.id, name: "PD", charter: "x" });
+    const pos = org.createPosition({ companyId: company.id, departmentId: dept.id, templateId: tmpl.id, title: "产品总监" });
+    org.hire({ companyId: company.id, displayName: "方夏", positionId: pos.id, autonomyLevel: 2 });
+    expect(org.tree(company.id).employees[0].persona).toEqual({
+      gender: "unspecified", traits: [], voice: "", habits: [], bio: "", quirk: "",
+    });
+  });
+
   it("hires an employee onto a position in a department", () => {
     const { companies, org } = openServices();
     const company = companies.create({ name: "曜石" });

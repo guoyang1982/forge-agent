@@ -126,6 +126,7 @@ export const DAEMON_COMPANY_METHODS = {
   EMPLOYEES_BIND: "company.employees.bind",
   EMPLOYEES_OFFBOARD: "company.employees.offboard",
   EMPLOYEES_SET_AUTONOMY: "company.employees.setAutonomy",
+  EMPLOYEES_SET_PERSONA: "company.employees.setPersona",
   EMPLOYEES_MOVE_DEPARTMENT: "company.employees.moveDepartment",
   EMPLOYEES_GRANT_DEFAULT_WORKSPACE: "company.employees.grantDefaultWorkspace",
   GOALS_LIST: "company.goals.list",

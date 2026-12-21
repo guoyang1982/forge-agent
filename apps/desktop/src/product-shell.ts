@@ -29,6 +29,23 @@ export function assertCompanyInvokeMethod(method: unknown): string {
   return method;
 }
 
+export type CompanyWindowPlacement = {
+  bounds?: { x: number; y: number; width: number; height: number };
+  maximize: boolean;
+  fullScreen: boolean;
+};
+
+export function companyWindowPlacement(
+  workbench: Pick<BrowserWindow, "isDestroyed" | "getNormalBounds" | "isMaximized" | "isFullScreen"> | null,
+): CompanyWindowPlacement {
+  if (!workbench || workbench.isDestroyed()) return { maximize: true, fullScreen: false };
+  return {
+    bounds: workbench.getNormalBounds(),
+    maximize: workbench.isMaximized(),
+    fullScreen: workbench.isFullScreen(),
+  };
+}
+
 export function installProductShell(deps: ProductShellDeps): void {
   const openCompanyWindow = (url?: string) => {
     const workItemId = companyWorkItemIdFromLink(url);
@@ -55,9 +72,12 @@ export function installProductShell(deps: ProductShellDeps): void {
       return;
     }
 
+    const placement = companyWindowPlacement(deps.getWorkbenchWindow());
     const win = new BrowserWindow({
       width: COMPANY_WINDOW_OPTIONS.width,
       height: COMPANY_WINDOW_OPTIONS.height,
+      ...placement.bounds,
+      show: false,
       minWidth: COMPANY_WINDOW_OPTIONS.minWidth,
       minHeight: COMPANY_WINDOW_OPTIONS.minHeight,
       title: COMPANY_WINDOW_OPTIONS.title,
@@ -72,6 +92,9 @@ export function installProductShell(deps: ProductShellDeps): void {
     win.on("closed", () => {
       if (companyWindow === win) companyWindow = null;
     });
+    if (placement.fullScreen) win.setFullScreen(true);
+    else if (placement.maximize) win.maximize();
+    win.show();
     const query = workItemId ? { work: workItemId } : undefined;
     void win.loadFile(assets.html, query ? { query } : {}).then(() => {
       if (workItemId) win.webContents.send("company:open-work", { workItemId });

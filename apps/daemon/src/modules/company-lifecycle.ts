@@ -32,6 +32,7 @@ import type { ForgeDaemonContext } from "./context.js";
 import { publishReview, publishReviewedPost, syncNoteReceipt } from "./company-publish.js";
 import {
   formatEmployeeReport,
+  formatFailureReport,
   formatSplitProgressSummary,
   handoffNextActionForBody,
 } from "./company-chat-intent.js";
@@ -784,11 +785,11 @@ export async function lifecycleOnRunTerminal(deps: LifecycleDeps, runId: string,
             workItemId: item.id,
             authorKind: "employee",
             authorId: item.assigneeId,
-            body: formatEmployeeReport({
-              headline: `「${stepOutputName(step)}」这轮没有跑完（${step.name}）`,
-              summary: reason || "执行中断或失败，没有交出可验收产出。",
-              next: "请选择怎么处理；修好后我会再交一版。",
-              actions: ["回「改下吧」重跑", "点「重试／退回重写」", "写清要改的口径后再开跑"],
+            body: formatFailureReport({
+              headline: `「${stepOutputName(step)}」这一轮我没能做完（${step.name}）`,
+              reason,
+              extra: "这次没有交出可验收的产出。",
+              actions: ["回「改下吧」让我重跑", "点「重试／退回重写」", "写清要改的口径后再开跑"],
               marker,
             }),
           });

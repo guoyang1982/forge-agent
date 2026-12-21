@@ -28,6 +28,7 @@ const METHODS = {
   createDepartment: "company.organization.createDepartment",
   offboard: "company.employees.offboard",
   setAutonomy: "company.employees.setAutonomy",
+  setPersona: "company.employees.setPersona",
   moveDepartment: "company.employees.moveDepartment",
   goals: "company.goals.list",
   createGoal: "company.goals.create",
@@ -303,11 +304,15 @@ function setStatus(text, warn = false) {
 const employees = () => (state.org?.employees || []).filter((e) => e.status === "active");
 const employeeName = (id) => employees().find((e) => e.id === id)?.displayName || "";
 
-function personGender(name, title) {
-  if (CREW_GENDER[name]) return CREW_GENDER[name];
-  if (/助理|设计|支持|客服/.test(title || "")) return "f";
-  return "m";
+/** Gender comes from the employee's persona; only the built-in photo crew keep a legacy fallback. */
+function personGender(name, _title, person) {
+  const chosen = (person || employees().find((entry) => entry.displayName === name))?.persona?.gender;
+  if (chosen === "male") return "m";
+  if (chosen === "female") return "f";
+  return CREW_GENDER[name] || "u";
 }
+
+const pronounOf = (gender) => (gender === "f" ? "她" : gender === "m" ? "他" : "TA");
 
 function personTrade(title) {
   const text = title || "";
@@ -338,7 +343,7 @@ function portraitSvg(gender, trade) {
     office: "#3e4c63",
     general: "#6a7c74",
   }[trade] || "#6a7c74";
-  const hair = gender === "f" ? "#3b2924" : "#241e1b";
+  const hair = gender === "f" ? "#3b2924" : gender === "u" ? "#322823" : "#241e1b";
   const hairShape = gender === "f"
     ? `<path d="M10 18c0-8 3.5-13 10-13s10 5 10 13v2c-1.5 1-3-2-5-1.2-1.6 1.6-4.4 1.6-6 0-2-.8-3.5 2.2-5 1.2z" fill="${hair}"/>
        <path d="M10 19c-.4 7 .6 12 3.2 14h1.6c-.6-5.2.2-10 .2-14zM30 19c.4 7-.6 12-3.2 14h-1.6c.6-5.2-.2-10-.2-14z" fill="${hair}"/>`
@@ -357,7 +362,7 @@ function avatarHtml(name, title, large) {
   if (photo) {
     return `<span class="avatar photo${large ? " lg" : ""}" title="${esc(job || label)}"><img src="${photo}" alt="" /></span>`;
   }
-  return `<span class="avatar${large ? " lg" : ""}" title="${esc(job || label)}">${portraitSvg(personGender(label, job), personTrade(job))}</span>`;
+  return `<span class="avatar${large ? " lg" : ""}" title="${esc(job || label)}">${portraitSvg(personGender(label, job, person), personTrade(job))}</span>`;
 }
 
 function learnedLine(employee) {
@@ -587,7 +592,7 @@ const PAGE_TEXT = {
   board: ["看板", "从调研到完成一条线。列是流程步骤，写明谁负责、产出什么。"],
   overview: ["总览", "等你处理的事、各项目进展和员工表现。"],
   projects: ["项目", "一个项目就是一个产品或一份代码。在这里提需求、看进展；需求怎么做，提的时候再选。"],
-  organization: ["组织", "部门、员工和岗位。点开某个人，可以安排一件事，或让他按周期反复做。"],
+  organization: ["组织", "部门、员工和岗位。点开某个人，可以安排一件事、按周期反复做，或设定 TA 的人设。"],
   publishAccounts: ["发布账号", "管理小红书、头条等对外发布渠道登录。增长运营发文前须至少连接一个渠道。"],
   newItem: ["新需求", "一句话说清要什么，再按这次的大小选怎么做。登记后负责的员工马上开始处理。"],
   flows: ["流程设置", "每一步写清谁负责、交什么、要不要你确认、能不能跳过。看板的列就是这里的步骤。"],
@@ -2741,14 +2746,15 @@ function renderOrganization() {
       const level = Number.isInteger(p.autonomyLevel) ? `L${p.autonomyLevel}` : "";
       const learned = learnedLine(p);
       const job = positionOf(p)?.title || "";
-      const gender = personGender(p.displayName, job);
-      const pronoun = gender === "f" ? "她" : "他";
+      const gender = personGender(p.displayName, job, p);
+      const pronoun = pronounOf(gender);
+      const persona = personaSummary(p.persona);
       const meta = [level, open ? `手头 ${open} 件事` : "", p.profile?.talentRole || ""].filter(Boolean).join(" · ");
       const access = Object.entries(ACCESS_LABEL).map(([key, label]) => `<option value="${key}" ${mode === key ? "selected" : ""}>${label}</option>`).join("");
       return `<div class="person${editing || assigning ? " on" : ""}">
         <button type="button" class="person-open" data-edit-employee="${esc(p.id)}" aria-pressed="${editing}">
           ${avatarHtml(p.displayName, job, true)}
-          <span><b>${esc(p.displayName)} <small>${esc(job)}</small></b><small>${esc(meta || "点开可以改配置")}</small>${learned ? `<small class="person-learned">${esc(learned)}</small>` : ""}</span>
+          <span><b>${esc(p.displayName)} <small>${esc(job)}</small></b><small>${esc(meta || "点开可以改配置")}</small>${persona ? `<small class="person-persona" title="${esc(p.persona?.bio || "")}">${esc(persona)}</small>` : ""}${learned ? `<small class="person-learned">${esc(learned)}</small>` : ""}</span>
         </button>
         <div class="person-toolbar">
           <span class="person-actions">
@@ -2777,7 +2783,7 @@ function renderAssignForm() {
   form.querySelector(".work-loop-field")?.classList.toggle("hidden", state.workAssign !== "loop");
   const who = employeeName(employeeId) || "这位员工";
   const person = employees().find((entry) => entry.id === employeeId);
-  const pronoun = personGender(who, positionOf(person)?.title) === "f" ? "她" : "他";
+  const pronoun = pronounOf(personGender(who, positionOf(person)?.title, person));
   const title = $("#workAssignTitle");
   if (title) title.textContent = state.workAssign === "loop" ? `让${who}定期做一件事` : `给${who}安排一件事`;
   const note = $("#workAssignWho");
@@ -2800,12 +2806,66 @@ function renderAssignForm() {
   }
 }
 
+function personaSummary(persona) {
+  if (!persona) return "";
+  const parts = [...(persona.traits || []).slice(0, 3)];
+  if (persona.voice) parts.push(`说话${persona.voice}`);
+  return parts.join(" · ");
+}
+
+function renderPersonaFields(box, persona) {
+  const options = state.onboard?.persona;
+  if (!box || !options) return false;
+  const p = persona || {};
+  const selectedTraits = p.traits || [];
+  const selectedHabits = p.habits || [];
+  const chips = (name, list, selected, max) => list.map((value) =>
+    `<label class="persona-chip"><input type="checkbox" name="${name}" value="${esc(value)}" data-max="${max}" ${selected.includes(value) ? "checked" : ""} /><span>${esc(value)}</span></label>`).join("");
+  const limits = options.limits || {};
+  box.innerHTML = `<legend>${box.id === "hirePersona" ? "人设（可选）" : "人设"}</legend>
+    <div class="row wrap">
+      <label class="grow">性别<select name="gender">${(options.genders || []).map((g) => `<option value="${esc(g.value)}" ${(p.gender || "unspecified") === g.value ? "selected" : ""}>${esc(g.label)}</option>`).join("")}</select></label>
+      <label class="grow">说话风格<select name="voice"><option value="">不指定</option>${(options.voices || []).map((v) => `<option value="${esc(v)}" ${p.voice === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+    </div>
+    <div><span class="field-label">性格（最多 ${limits.traits || 3} 项）</span><div class="persona-chips">${chips("traits", options.traits || [], selectedTraits, limits.traits || 3)}</div></div>
+    <div><span class="field-label">做事习惯（最多 ${limits.habits || 3} 项）</span><div class="persona-chips">${chips("habits", options.habits || [], selectedHabits, limits.habits || 3)}</div></div>
+    <label>背景 / 一句话介绍<input name="bio" maxlength="${limits.bio || 100}" placeholder="例如：做过五年电商后端，喜欢把复杂的事讲简单" value="${esc(p.bio || "")}" /></label>
+    <label>口头禅 / 小爱好<input name="quirk" maxlength="${limits.quirk || 40}" placeholder="例如：先喝口咖啡再说" value="${esc(p.quirk || "")}" /></label>`;
+  return true;
+}
+
+function readPersonaFields(box) {
+  const values = (name) => [...box.querySelectorAll(`input[name="${name}"]:checked`)].map((input) => input.value);
+  return {
+    gender: box.querySelector('[name="gender"]')?.value || "unspecified",
+    voice: box.querySelector('[name="voice"]')?.value || "",
+    traits: values("traits"),
+    habits: values("habits"),
+    bio: box.querySelector('[name="bio"]')?.value.trim() || "",
+    quirk: box.querySelector('[name="quirk"]')?.value.trim() || "",
+  };
+}
+
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.type !== "checkbox" || !input.closest(".persona-fields")) return;
+  const max = Number(input.dataset.max || 0);
+  if (!max || !input.checked) return;
+  const group = input.closest(".persona-fields").querySelectorAll(`input[name="${input.name}"]:checked`);
+  if (group.length > max) {
+    input.checked = false;
+    toast(`最多选 ${max} 项`, true);
+  }
+});
+
 function renderEmployeeEditor() {
   const panel = $("#employeeEditor");
   const employee = employees().find((person) => person.id === state.editEmployee);
   if (!panel) return;
   if (!employee) {
     panel.classList.add("hidden");
+    const personaReset = $("#editPersona");
+    if (personaReset) personaReset.dataset.employee = "";
     const box = $("#bindWorkspaces");
     if (box) box.dataset.employee = "";
     workspacePages.delete("bindWorkspaces");
@@ -2823,7 +2883,7 @@ function renderEmployeeEditor() {
       memory.innerHTML = "";
     } else {
       memory.classList.remove("hidden");
-      memory.innerHTML = `<p class="muted small">这些会带进他以后的写稿和执行。同样的问题再出现，会收成「一直要遵守」。</p><ul>${notes.map((note) => `<li><b>${esc(label[note.kind] || "经验")}</b> ${esc(note.content || "")}</li>`).join("")}</ul>`;
+      memory.innerHTML = `<p class="muted small">这些会带进 TA 以后的写稿和执行。同样的问题再出现，会收成「一直要遵守」。</p><ul>${notes.map((note) => `<li><b>${esc(label[note.kind] || "经验")}</b> ${esc(note.content || "")}</li>`).join("")}</ul>`;
     }
   }
   const options = state.onboard || { talents: [], models: [], workspaces: [] };
@@ -2849,6 +2909,10 @@ function renderEmployeeEditor() {
     if (currentDept) department.value = currentDept;
   }
   renderSkillChips($("#bindSkills"), currentTalent, employee);
+  const personaBox = $("#editPersona");
+  if (personaBox && personaBox.dataset.employee !== employee.id && renderPersonaFields(personaBox, employee.persona)) {
+    personaBox.dataset.employee = employee.id;
+  }
   const box = $("#bindWorkspaces");
   const sameEmployee = box.dataset.employee === employee.id && box.querySelector("[data-workspace]");
   renderWorkspacePicker(box, sameEmployee ? undefined : { grants: employee.workspaces || [] });
@@ -2997,6 +3061,8 @@ function renderOrgForms() {
   );
   renderSkillChips($("#hireSkills"), talent.value, null);
   renderWorkspacePicker($("#hireWorkspaces"));
+  const hirePersona = $("#hirePersona");
+  if (hirePersona && !hirePersona.dataset.ready && renderPersonaFields(hirePersona, null)) hirePersona.dataset.ready = "1";
   const seatDept = $("#seatDepartment");
   if (seatDept) {
     const keepDept = seatDept.value;
@@ -4896,6 +4962,21 @@ $("#bindForm").addEventListener("submit", async (event) => {
   } catch {}
 });
 
+$("#personaForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const employee = employees().find((person) => person.id === state.editEmployee);
+  if (!employee) return;
+  try {
+    await run("保存人设", () => invoke(METHODS.setPersona, {
+      employeeId: employee.id,
+      persona: readPersonaFields($("#editPersona")),
+    }));
+    $("#editPersona").dataset.employee = "";
+    toast(`已保存 ${employee.displayName} 的人设。`);
+    await loadAll();
+  } catch {}
+});
+
 $("#refreshPublishKit")?.addEventListener("click", async () => {
   const employee = employees().find((person) => person.id === state.editEmployee);
   if (!employee) return toast("先选择一名员工", true);
@@ -4940,8 +5021,10 @@ $("#hireForm").addEventListener("submit", async (event) => {
       modelProfileId: runtimeBindingFromForm(form) || undefined,
       autonomyLevel: Number(form.elements.autonomyLevel?.value ?? 2),
       workspaces: readWorkspaceGrants($("#hireWorkspaces")),
+      persona: readPersonaFields($("#hirePersona")),
     }));
     form.reset();
+    $("#hirePersona").dataset.ready = "";
     if (form.elements.autonomyLevel) form.elements.autonomyLevel.value = "2";
     state.onboard = null;
     workspacePages.delete("hireWorkspaces");

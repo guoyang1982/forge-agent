@@ -3,6 +3,7 @@ import {
   GatheringError,
   GatheringService,
   pickNextGatheringSpeaker,
+  personaPromptBlock,
   type Gathering,
   type GatheringOutcome,
   type GatheringPlace,
@@ -198,6 +199,7 @@ async function speakAsEmployee(
   const prompt = [
     `你是「${employee.displayName}」，岗位：${title}。现在在${place.label}里发言。`,
     `氛围：${place.tone}`,
+    ...(personaPromptBlock(employee.persona) ? [personaPromptBlock(employee.persona)] : []),
     gathering.topicMode === "open"
       ? `开场钩子：${gathering.topic}（没有固定议题，顺着聊就行）`
       : `议题：${gathering.topic}`,
