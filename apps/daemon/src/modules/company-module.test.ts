@@ -437,6 +437,48 @@ describe("company module", () => {
       .toBe("ibrain");
   });
 
+  it("offers persona options, stores a persona on onboard, and updates it via setPersona", async () => {
+    const { router, company } = companyRouterFixture();
+    const created = company.companies.create({ name: "曜石" });
+    const department = company.org.createDepartment({ companyId: created.id, name: "产品部" });
+    const template = company.org.createPositionTemplate({ companyId: created.id, name: "PD", charter: "x" });
+    const position = company.org.createPosition({
+      companyId: created.id, departmentId: department.id, templateId: template.id, title: "产品总监",
+    });
+    const options = await router.handleUntyped(
+      "company.employees.onboardOptions", { companyId: created.id }, rpcContext(),
+    ) as { persona: { traits: string[]; voices: string[] } };
+    expect(options.persona.traits).toContain("严谨细致");
+    expect(options.persona.voices).toContain("轻松幽默");
+
+    const hired = await router.handleUntyped("company.employees.onboard", {
+      companyId: created.id,
+      displayName: "乔麦",
+      positionId: position.id,
+      talentTemplateId: "talent.product-director",
+      modelProfileId: "ibrain",
+      persona: { gender: "female", traits: ["温和耐心"], voice: "温和耐心" },
+    }, rpcContext()) as { id: string };
+    expect(company.org.tree(created.id).employees[0].persona).toMatchObject({
+      gender: "female", traits: ["温和耐心"],
+    });
+
+    const saved = await router.handleUntyped("company.employees.setPersona", {
+      companyId: created.id,
+      employeeId: hired.id,
+      persona: { gender: "unspecified", habits: ["用数据说话"], bio: "做过五年电商后端" },
+    }, rpcContext()) as { persona: { habits: string[]; gender: string } };
+    expect(saved.persona).toMatchObject({ gender: "unspecified", habits: ["用数据说话"] });
+    expect(company.org.tree(created.id).employees[0].persona.bio).toBe("做过五年电商后端");
+
+    await expect(router.handleUntyped("company.employees.setPersona", {
+      companyId: created.id, employeeId: hired.id, persona: "bad",
+    }, rpcContext())).rejects.toBeTruthy();
+    await expect(router.handleUntyped("company.employees.setPersona", {
+      companyId: created.id, employeeId: "missing", persona: {},
+    }, rpcContext())).rejects.toBeTruthy();
+  }, 30_000);
+
   it("creates a department and moves an employee into it", async () => {
     const { router, company } = companyRouterFixture();
     const created = company.companies.create({ name: "曜石" });

@@ -834,6 +834,58 @@ export function formatEmployeeReport(report: EmployeeReport): string {
   return lines.join("\n");
 }
 
+const FAILURE_HINTS: Array<{ test: RegExp; plain: string; cause?: "retry" | "config" }> = [
+  { test: /daemon restarted|restarted during/i, plain: "服务中途重启了，这一轮被打断", cause: "retry" },
+  { test: /取消|cancel/i, plain: "这一轮被取消了", cause: "retry" },
+  { test: /timed? ?out|timeout|超时/i, plain: "等得太久，模型一直没有回应", cause: "retry" },
+  { test: /rate.?limit|429|too many requests|限流/i, plain: "模型服务暂时限流了", cause: "retry" },
+  { test: /quota|insufficient|balance|余额|额度/i, plain: "模型账号额度不够了", cause: "config" },
+  { test: /401|403|unauthori[sz]ed|forbidden|api.?key|invalid.*key|鉴权/i, plain: "模型服务没认我的账号（密钥可能失效或没权限）", cause: "config" },
+  { test: /ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|network|socket hang up|网络/i, plain: "连不上模型服务，可能是网络问题", cause: "retry" },
+  { test: /未带回更细原因/, plain: "没有拿到更详细的原因", cause: "retry" },
+];
+
+/** Turn a raw run error into plain language, keeping the original text as detail. */
+export function humanizeRunFailure(reason: string): { plain: string; detail: string; cause: "retry" | "config" } {
+  const detail = String(reason || "").replace(/\s+/g, " ").trim();
+  if (!detail) return { plain: "这一轮没有顺利结束，也没留下更多线索", detail: "", cause: "retry" };
+  const hit = FAILURE_HINTS.find((hint) => hint.test.test(detail));
+  if (hit) return { plain: hit.plain, detail, cause: hit.cause ?? "retry" };
+  return { plain: "执行中出了点问题", detail, cause: "retry" };
+}
+
+/**
+ * First-person failure note: say what happened in plain words, what I suggest, and what the
+ * owner can do. The raw error stays at the end for anyone who wants to dig in.
+ */
+export function formatFailureReport(report: {
+  headline: string;
+  reason?: string;
+  extra?: string;
+  actions?: string[];
+  marker?: string;
+}): string {
+  const { plain, detail, cause } = humanizeRunFailure(report.reason || "");
+  const lines = [String(report.headline || "").trim()].filter(Boolean);
+  lines.push(`刚才${plain}。`);
+  const extra = String(report.extra || "").trim();
+  if (extra) lines.push(extra);
+  lines.push(
+    cause === "config"
+      ? "这个我自己修不了，需要你先看一下模型配置；处理好我马上接着做。"
+      : "我可以直接重跑；你也可以先看看上一版再决定。",
+  );
+  const actions = (report.actions || []).map((entry) => String(entry || "").trim()).filter(Boolean);
+  if (actions.length) {
+    lines.push("");
+    lines.push(`你可以：${actions.join("；")}`);
+  }
+  if (detail) lines.push(`（原始信息：${detail.slice(0, 160)}）`);
+  const marker = String(report.marker || "").trim();
+  if (marker) lines.push(`<!-- ${marker} -->`);
+  return lines.join("\n");
+}
+
 export type SplitChildSnapshot = {
   title?: string | null;
   state?: string | null;
