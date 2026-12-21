@@ -10,12 +10,16 @@
 
 > 项目仍处于早期开发阶段。桌面安装包暂未签名，建议先在测试项目中使用。
 
+### 演示
+
+**Forge 工作台**：一句话派活给 Forge Agent，实时查看计划、工具调用和文件写入，然后依次浏览人才中心、连接器、Skills、多 Runtime、Hooks、自动化和渠道。
+
 <p align="center">
-  <img src="docs/assets/product-tour.gif" alt="Forge 产品演示：聚会讨论、纪要与工作项" width="720" />
+  <img src="docs/assets/workbench-tour.gif" alt="Forge 工作台演示：Agent 实时执行与功能导览" width="860" />
 </p>
 
 <p align="center">
-  <sub>演示动图 · 亦可下载 <a href="docs/assets/product-tour.mp4">product-tour.mp4</a></sub>
+  <sub>Agent 执行过程已加速 · 高清视频：<a href="docs/assets/workbench-tour.mp4">workbench-tour.mp4</a> · 另见 <a href="#forge-company数字公司">公司演示</a> 和 <a href="#移动端与消息渠道">手机端演示</a></sub>
 </p>
 
 ## 为什么用 Forge
@@ -82,6 +86,14 @@ forge review --cwd /path/to/project
 从 Forge 桌面端菜单「窗口」→「公司」（⌘2）打开。单独 `pnpm start:company` 未连 Daemon 时读不到数据。
 
 <p align="center">
+  <img src="docs/assets/company-tour.gif" alt="Forge Company 演示：总览、工作、看板、项目、聚会、组织与流程设置" width="860" />
+</p>
+
+<p align="center">
+  <sub>依次演示总览、工作详情、看板、项目、聚会与纪要、组织、流程设置 · 高清视频：<a href="docs/assets/company-tour.mp4">company-tour.mp4</a></sub>
+</p>
+
+<p align="center">
   <img src="docs/assets/company-gathering.png" alt="Forge Company 聚会：会议室轮流对答" width="720" />
 </p>
 
@@ -125,6 +137,14 @@ forge review --cwd /path/to/project
 - 配套 Skill：`skills/video-production`；人才模板含营销视频制作等角色
 
 ## 移动端与消息渠道
+
+<p align="center">
+  <img src="docs/assets/mobile-tour.gif" alt="Forge 手机端演示：扫码配对、工作台、派活、验收结果与文件浏览" width="860" />
+</p>
+
+<p align="center">
+  <sub>扫码配对（端到端加密）→ 手机工作台 → 派活给 Agent → 验收结果 → 浏览工作空间文件 · 高清视频：<a href="docs/assets/mobile-tour.mp4">mobile-tour.mp4</a></sub>
+</p>
 
 ```text
 外部消息渠道 → Channel Gateway → 本机 Forge Agent → 项目执行 → 原渠道接收结果
