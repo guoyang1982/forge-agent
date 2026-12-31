@@ -1,0 +1,36 @@
+*{box-sizing:border-box}
+:root{--ink:#0b302a;--paper:#f7f6ee;--rule:#c4cfc5;--green:#006d54}
+body{margin:auto;background:var(--paper);color:var(--ink);font:17px/1.6 'Avenir Next','PingFang SC',sans-serif;max-width:1580px;padding:0 5vw}
+a,button{color:inherit;text-decoration:none;font-weight:600}
+button{background:none;border:1px solid var(--rule);font:inherit;font-size:14px;padding:5px 12px;border-radius:25px;cursor:pointer}
+a:hover,button:hover{color:var(--green);text-decoration:underline}
+header,footer,.brand,nav{display:flex;align-items:center;gap:clamp(14px,2.5vw,50px)}
+header,footer{padding:24px 0;font-size:15px}
+header{justify-content:space-between;border-bottom:1px solid var(--rule)}
+.brand{gap:12px;font-size:21px;letter-spacing:-.7px}
+.brand img{border-radius:10px}
+#hero,.tour{display:grid;grid-template-columns:4fr 5fr;align-items:center;gap:5%;padding:7vw 0}
+small,figcaption{font:600 13px/1.55 'SFMono-Regular',Consolas,monospace;letter-spacing:.055em;color:var(--green)}
+h1,h2{font:500 clamp(44px,5.2vw,85px)/1.04 Georgia,'Songti SC',serif;letter-spacing:-.05em;margin:.32em 0}
+h1 em{color:var(--green)}
+:lang(zh-CN) h1,:lang(zh-CN) h2{font-weight:700;letter-spacing:-.04em;line-height:1.26}
+:lang(zh-CN) em{font-style:normal}
+p{max-width:50ch;margin:18px 0 30px;color:#405951}
+.button{display:inline-block;background:var(--ink);color:white;padding:14px 24px;border-radius:6px}
+.button:hover{background:var(--green);color:white;text-decoration:none}
+.guide{display:inline-block;margin:10px 0 10px 15px}
+video{display:block;width:100%;border-radius:9px;box-shadow:0 18px 40px #0b302a20;background:var(--ink)}
+figure{margin:0;min-width:0}
+figcaption{margin-top:20px;font-size:12px;letter-spacing:0}
+figcaption b{background:#cff3b5;color:var(--ink);padding:3px 8px;margin-right:8px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;padding:48px 0}
+.steps,.tour{border-top:1px solid var(--rule)}
+h2{font-size:clamp(36px,4vw,62px)}
+article h2{font:600 clamp(21px,2vw,32px)/1.2 'Avenir Next',sans-serif;letter-spacing:-.03em}
+article p{font-size:16px}
+#install{margin:0 -5vw;padding:72px 5vw;background:var(--ink);color:white}
+#install small{color:#cff3b5}
+#install p{color:#d4e0d6;max-width:75ch}
+#install .button{background:#cff3b5;color:var(--ink)}
+#install p:last-child{font-size:14px;margin:24px 0 0}
+@media(max-width:860px){#hero,.tour,.steps{grid-template-columns:1fr;gap:26px;padding:42px 0}h1{font-size:clamp(42px,10vw,76px)}p{margin:12px 0 20px}.brand{font-size:17px}nav a:nth-child(-n+2){display:none}header,footer{font-size:13px;padding:16px 0}.guide{font-size:14px}.button{padding:12px 16px}nav{gap:10px}.brand{gap:6px}button{padding:4px 8px}footer{flex-wrap:wrap}}

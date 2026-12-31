@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge Agent — Run your own AI company</title>
+<meta name="description" content="Build a local AI team, run a meeting and review the work. Includes a coding workbench and Android companion.">
+<meta property="og:title" content="Forge Agent · Run your own AI company">
+<meta property="og:image" content="https://guoyang1982.github.io/forge-agent/social-preview.jpg">
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header><a class="brand" href="./"><img src="logo.png" width="34" height="34" alt="">Forge Agent</a>
+<nav><a href="#demo" data-zh="演示">Demo</a><a href="#install" data-zh="下载">Download</a><a href="https://github.com/guoyang1982/forge-agent">GitHub ↗</a><button id="lang">简体中文</button></nav></header>
+<main>
+<section id="hero">
+<div class="intro">
+<small>01 / FORGE COMPANY</small>
+<h1><span data-zh="一个人，">One person.</span><br><em data-zh="一家 AI 公司。">One AI company.</em></h1>
+<p data-zh="在电脑上组建 AI 团队，邀请员工讨论需求，把会议决策变成可验收的工作。由你决定何时开始执行。">Run an AI team on your computer. Bring specialists into a meeting, turn decisions into tasks, and choose when work starts.</p>
+<a class="button" href="#install" data-zh="下载 Beta 版 ↓">Get the beta ↓</a>
+<a class="guide" href="https://github.com/guoyang1982/forge-agent/blob/main/docs/company-guide.md" data-zh="公司指南 ↗">Guide (中文) ↗</a>
+</div>
+<figure id="demo">
+<video controls playsinline preload="metadata" poster="meeting-replay.jpg" src="meeting-replay.mp4" aria-label="Forge Company"></video>
+<figcaption><b>00:32</b> <span data-zh="CSV 导出评审 · 真实模型回复，示例身份，界面回放">CSV export review · Recorded UI replay with model responses and sample identities</span></figcaption>
+</figure>
+</section>
+<section class="steps">
+<article><small>01 / TEAM</small><h2 data-zh="从示例公司开始">Start with a team</h2><p data-zh="软件开发、自媒体、市场营销、研究咨询、个人助理，五种模板均提供项目和第一场会议。">Choose software, media, marketing, research, or personal assistance. Each starter comes with a project and a first meeting.</p></article>
+<article><small>02 / MEETING</small><h2 data-zh="让不同角色发言">Hear different views</h2><p data-zh="请研发和测试讨论 CSV 导出上限，查看已经确认的决策和仍待验证的问题。">Ask engineering and QA about CSV export limits. Read the decisions and see which questions still need an answer.</p></article>
+<article><small>03 / HANDOFF</small><h2 data-zh="由你决定何时执行">Review before work starts</h2><p data-zh="选择项目和参会员工，将行动项转成暂停的工作草稿，检查后点击「继续」。">Choose a project and participant. Create a paused draft from an action item, review it, then click 继续 to start.</p></article>
+</section>
+<section class="tour"><div><small>02 / WORKBENCH</small><h2 data-zh="一个任务，直接开工。">One task? Open the workbench.</h2>
+<p data-zh="在 Forge Agent、Codex、Claude Code 和 Cursor Agent 之间切换。检查命令、测试和文件变更，按轮次回滚。">Switch between Forge Agent, Codex, Claude Code and Cursor Agent. Check commands, tests and diffs, or roll back a turn.</p></div>
+<video controls playsinline preload="none" src="workbench-tour.mp4" poster="workbench-tour.jpg" aria-label="Forge Workbench"></video></section>
+<section class="tour"><div><small>03 / MOBILE</small><h2 data-zh="离开电脑，也能跟进。">Check in from your phone.</h2>
+<p data-zh="从 Android 查看结果，或用微信发送任务。电脑需要保持在线，微信还需开启消息网关。">Review results on Android or send a task through WeChat. Keep the desktop daemon online and enable the gateway for WeChat.</p></div>
+<video controls playsinline preload="none" src="mobile-tour.mp4" poster="mobile-tour.jpg" aria-label="Forge Mobile"></video></section>
+<section id="install"><small>04 / BETA</small><h2 data-zh="准备好第一次会议了吗？">Ready for the first meeting?</h2>
+<p data-zh="下载适配 Apple Silicon 的 macOS 或 Windows x64 安装包，校验 SHA256SUMS。桌面安装包未签名，Android 仅供调试测试。建议使用测试项目。">Choose macOS (Apple Silicon) or Windows x64 and check SHA256SUMS. Desktop installers are unsigned. The Android APK is debug-signed for testing. Use a test project.</p>
+<a class="button" href="https://github.com/guoyang1982/forge-agent/releases" data-zh="在 GitHub 下载 ↗">Download on GitHub ↗</a>
+<p data-zh="界面以中文为主。工作区和会话库保存在电脑上。模型请求发送至你配置的服务，可能产生费用。">The app is primarily in Chinese. Your workspace and session database stay on your computer. Model requests go to your configured provider and may incur charges.</p>
+</section>
+</main>
+<footer><strong>Forge Agent</strong><a href="https://github.com/guoyang1982/forge-agent/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/guoyang1982/forge-agent/issues" data-zh="反馈问题 ↗">Feedback ↗</a></footer>
+<script src="site.js"></script></body></html>
