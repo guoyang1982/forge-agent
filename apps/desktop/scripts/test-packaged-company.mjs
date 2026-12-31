@@ -53,6 +53,7 @@ async function page(company) {
         socket.onmessage = (e) => {
           const x = JSON.parse(e.data);
           if (x.id !== id) return;
+        if (x.error) return reject(Error(x.error.message));
           if (x.result?.exceptionDetails)
             return reject(Error(x.result.result.description));
           resolve(x.result.result.value);
@@ -102,8 +103,10 @@ try {
   let data;
   for (let i = 0; i < 60; i++) {
     await delay(500);
+    // Creation reloads the window. Wait for the new document to render.
     data = await company(
-      '[document.querySelector("#globalStatus").textContent,document.querySelector("#companyLabel").textContent,document.querySelector("#navPeopleCount").textContent,document.querySelector("#navGatheringCount").textContent]',
+      `["globalStatus", "companyLabel", "navPeopleCount", "navGatheringCount"]
+        .map(id => document.getElementById(id)?.textContent ?? "")`,
     );
     if (data[0].includes("已同步") && data[3] === "1") break;
   }
