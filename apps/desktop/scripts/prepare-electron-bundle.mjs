@@ -90,7 +90,12 @@ async function main() {
     /electronVersion:\s*["'][^"']+["']/,
     `electronVersion: "${electronVersion}"`,
   );
-  writeFileSync(join(appStaging, "electron-builder.yml"), ymlWithVersion);
+  let config = ymlWithVersion;
+  if (process.platform === "darwin") {
+    const hook = join(__dirname, "sign-macos-bundle.cjs");
+    config += `\nafterPack: ${JSON.stringify(hook)}\n`;
+  }
+  writeFileSync(join(appStaging, "electron-builder.yml"), config);
 
   console.log(
     `[prepare-electron-bundle] Rebuilding better-sqlite3 for Electron ${electronVersion}...`,

@@ -133,6 +133,10 @@ jobs:
       - name: Pack desktop installer
         run: pnpm --filter @forge/desktop run ${{ matrix.pack }}
 
+      - name: Verify final macOS disk image and application seal
+        if: runner.os == 'macOS'
+        run: bash apps/desktop/scripts/verify-macos-dmg.sh release/Forge-*-mac-*.dmg
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -216,7 +220,7 @@ jobs:
           shopt -s failglob
           files=(Forge-*-mac-*.dmg Forge-*-win-*.exe)
           flags=(--verify-tag)
-          notes="Unsigned desktop installers. Start with a test project. 桌面安装包未签名，建议先在测试项目中使用。"
+          notes="macOS is ad hoc signed without Apple notarization. Windows is unsigned. macOS 使用临时签名，未经 Apple 公证。Windows 未签名。"
           if [[ "$tag" == *-* ]]; then
             gh run download "$GITHUB_RUN_ID" -n forge-mobile-android
             files+=(Forge-*-android.apk)

@@ -178,7 +178,7 @@ forge review --cwd /path/to/project
 
 ## 桌面端下载
 
-> 项目仍处于早期开发阶段。桌面安装包暂未签名，建议先在测试项目中使用。
+> 项目仍处于早期开发阶段。Beta 1 请下载 **mac-arm64-fixed.dmg** 修复版。macOS 使用临时签名，未经 Apple 公证。Windows 未签名，建议先在测试项目中使用。
 
 优先查看 [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases)。自动发布的版本附带 SHA256SUMS 校验文件。Android APK 使用调试签名，仅供内部测试，只随预发布版提供。
 

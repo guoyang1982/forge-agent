@@ -98,7 +98,7 @@ Forge Company 把数字员工组织成部门，按项目推进工作项。本文
 - 返工率 = 被打回或驳回 / 已被审批。在流程中，打回算作被退回那一步执行人的返工，而不是审查人的。
 - 成本来自用量账本记录的模型费用。
 
-更多实现细节见 [Company 工作流运行时](implementation/company-workflow-runtime.md)。
+更多实现细节见 [Company 工作流运行时](../apps/daemon/src/modules/company-lifecycle.ts)。
 
 
 ## 会议

@@ -4,21 +4,21 @@
 
 ## 下载与安装
 
-当前安装包由 GitHub Actions 生成，尚未发布正式 Release：
+从 [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases) 下载安装包，按同版本 SHA256SUMS 校验。Beta 1 的原始 macOS 包缺少完整的应用签名，请改用 `Forge-0.1.0-mac-arm64-fixed.dmg`。
 
-1. 打开 [CI 工作流](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml)。
-2. 选择最新成功的运行。
-3. 在 **Artifacts** 下载：
-   - `forge-desktop-macos-latest`
-   - `forge-desktop-windows-latest`
-4. 解压后安装 `.dmg` 或 `.exe`。
+### macOS（Apple Silicon）
 
-安装包暂未签名：
+1. 打开 DMG，把 Forge 拖入「应用程序」，推出磁盘映像，再打开安装的 Forge。
+2. 修复版使用 ad hoc 临时签名，未通过 Apple 开发者身份验证和公证。若仅提示无法验证开发者，请先确认来源和校验值，再按 [Apple 官方说明](https://support.apple.com/zh-cn/102445) 操作。
+3. 若提示「已损坏」，请停止启动，核对文件名和校验值。可运行以下命令确认应用完整性，不要关闭系统安全检查。
 
-- macOS 若提示无法验证开发者，可在“系统设置 → 隐私与安全性”中确认打开。
-- Windows 若出现 SmartScreen，请核对下载来源为本仓库的 CI，再选择继续运行。
+```bash
+codesign --verify --deep --strict --verbose=1 /Applications/Forge.app
+```
 
-正式版本将发布到 [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases)。
+### Windows（x64）
+
+安装程序未签名。Beta 1 安装内容展开后约 7 GB，请额外预留临时空间。
 
 ## 第一次使用
 
