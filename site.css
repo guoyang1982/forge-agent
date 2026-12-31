@@ -34,3 +34,7 @@ article p{font-size:16px}
 #install .button{background:#cff3b5;color:var(--ink)}
 #install p:last-child{font-size:14px;margin:24px 0 0}
 @media(max-width:860px){#hero,.tour,.steps{grid-template-columns:1fr;gap:26px;padding:42px 0}h1{font-size:clamp(42px,10vw,76px)}p{margin:12px 0 20px}.brand{font-size:17px}nav a:nth-child(-n+2){display:none}header,footer{font-size:13px;padding:16px 0}.guide{font-size:14px}.button{padding:12px 16px}nav{gap:10px}.brand{gap:6px}button{padding:4px 8px}footer{flex-wrap:wrap}}
+.downloads{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+#install .button small{display:block;color:var(--green)}
+#install a:not(.button):hover{color:#cff3b5}
+@media(max-width:600px){.downloads .button{width:100%}}
