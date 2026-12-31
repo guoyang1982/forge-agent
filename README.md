@@ -4,7 +4,7 @@
 
 # Forge Agent
 
-[![CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml) · [Beta](https://github.com/guoyang1982/forge-agent/releases) · [Contributing](CONTRIBUTING.md)
+[![CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml) · [Website](https://guoyang1982.github.io/forge-agent/) · [Beta](https://github.com/guoyang1982/forge-agent/releases) · [Contributing](CONTRIBUTING.md)
 
 **English** · [简体中文](README.zh-CN.md) · [Apache 2.0](LICENSE)
 
@@ -15,12 +15,10 @@ Build a team in **Forge Company**, assign work to specialists, and review what t
 [Download](#download) · [Quick start](#quick-start) · [Forge Company](#forge-company) · [Coding workbench](#coding-workbench) · [Android and WeChat](#android-and-wechat) · [Features](#features)
 
 <p align="center">
-  <img src="docs/assets/company-tour.gif" alt="Forge Company project board, work items, meetings and workflow settings" width="860" />
+  <a href="https://guoyang1982.github.io/forge-agent/#demo"><img src="docs/assets/meeting-replay.gif" alt="From a CSV export review to a paused work item" width="920" /></a>
 </p>
 
-<p align="center">
-  <sub>Explore the board, inspect a work item, and review meeting notes · <a href="docs/assets/company-tour.mp4">Watch in HD</a></sub>
-</p>
+32-second replay of a test meeting with model-generated responses and sample identities · [MP4](docs/assets/meeting-replay.mp4) · [Company tour](docs/assets/company-tour.mp4)
 
 ## Quick start
 

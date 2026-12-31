@@ -4,7 +4,7 @@
 
 # Forge Agent
 
-[![CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml) · [Beta](https://github.com/guoyang1982/forge-agent/releases) · [Contributing](CONTRIBUTING.md)
+[![CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml) · [官网](https://guoyang1982.github.io/forge-agent/) · [Beta](https://github.com/guoyang1982/forge-agent/releases) · [Contributing](CONTRIBUTING.md)
 
 [English](README.md) · **简体中文** · [Apache 2.0](LICENSE)
 
@@ -15,12 +15,10 @@
 [桌面端下载](#桌面端下载) · [快速开始](#快速开始) · [数字公司](#数字公司) · [编程工作台](#编程工作台) · [手机与微信](#移动端与消息渠道) · [功能一览](#功能一览)
 
 <p align="center">
-  <img src="docs/assets/company-tour.gif" alt="Forge Company 演示：总览、工作、看板、项目、会议、组织与流程设置" width="860" />
+  <a href="https://guoyang1982.github.io/forge-agent/#demo"><img src="docs/assets/meeting-replay.gif" alt="从 CSV 导出需求评审到生成暂停的工作项" width="920" /></a>
 </p>
 
-<p align="center">
-  <sub>依次演示总览、工作详情、看板、项目、会议与纪要、组织、流程设置 · 高清视频：<a href="docs/assets/company-tour.mp4">company-tour.mp4</a></sub>
-</p>
+32 秒测试会议回放，使用真实模型回复和示例身份 · [MP4](docs/assets/meeting-replay.mp4) · [Company tour](docs/assets/company-tour.mp4)
 
 ## 快速开始
 
