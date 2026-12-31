@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Forge Company</title>
-    <link rel="stylesheet" href="./styles.css?v=lifecycle-73" />
+    <link rel="stylesheet" href="./styles.css?v=lifecycle-74" />
   </head>
   <body>
     <div class="shell">
@@ -19,10 +19,11 @@
         </button>
         <div class="nav-list">
           <button class="nav on" data-nav="overview" type="button"><span>总览</span><small id="navWaitingCount"></small></button>
+          <button class="nav" data-nav="office" type="button"><span>办公室</span><small id="officeCount"></small></button>
           <button class="nav" data-nav="work" type="button"><span>工作</span><small id="navWorkCount"></small></button>
           <button class="nav" data-nav="board" type="button"><span>看板</span><small id="navBoardCount"></small></button>
           <button class="nav" data-nav="projects" type="button"><span>项目</span><small id="navProjectCount"></small></button>
-          <button class="nav" data-nav="gatherings" type="button"><span>聚会</span><small id="navGatheringCount"></small></button>
+          <button class="nav" data-nav="gatherings" type="button"><span>会议</span><small id="navGatheringCount"></small></button>
           <span class="nav-group">公司设置</span>
           <button class="nav" data-nav="organization" type="button"><span>组织</span><small id="navPeopleCount"></small></button>
           <button class="nav" data-nav="publishAccounts" type="button"><span>发布账号</span><small id="navPublishHint"></small></button>
@@ -53,7 +54,17 @@
           </div>
           <h2 id="createCompanyTitle">创建你的数字公司</h2>
           <p class="muted" id="createCompanyHint">创建后先在「组织」里招聘员工，再到「项目」里建项目，然后登记第一个想法。</p>
-          <form id="createCompanyForm" class="row">
+          <form id="createCompanyForm" class="stack">
+            <label>团队模板<select name="starter">
+              <option value="software">软件开发 · 4 人</option>
+              <option value="media">自媒体 · 4 人</option>
+              <option value="marketing">市场营销 · 3 人</option>
+              <option value="research">研究咨询 · 3 人</option>
+              <option value="personal">个人助理 · 2 人</option>
+              <option value="">完整团队 · 13 人</option>
+              <option value="custom">自定义 · 空公司</option>
+            </select></label>
+            <small class="muted">前五种模板包含示例项目和首次会议。手动开始发言后才调用模型。</small>
             <label class="grow">公司名称<input name="name" required placeholder="例如：曜石智能科技" /></label>
             <button class="btn primary" type="submit">创建公司</button>
           </form>
@@ -133,10 +144,12 @@
         </section>
 
         <section class="page hidden" data-page="gatherings">
-          <div class="gather-layout" id="gatheringsPanel" aria-label="数字员工聚会"></div>
+          <div class="gather-layout" id="gatheringsPanel" aria-label="数字员工会议"></div>
         </section>
 
+        <section class="page hidden" data-page="office"><div id="officeFloor"></div></section>
         <section class="page" data-page="overview">
+          <div id="companyBrief"></div>
           <div class="stats" id="stats"></div>
           <div class="grid-2">
             <section class="card"><h2>待你处理</h2><div id="waitingList" class="list"></div></section>
@@ -233,7 +246,7 @@
                 </form>
                 <form id="personaForm" class="stack persona-form">
                   <fieldset id="editPersona" class="persona-fields"><legend>人设</legend></fieldset>
-                  <p class="muted small">人设只影响 TA 的说话方式和做事风格（聚会、讨论、定时汇报），不改变事实、权限和交付要求。</p>
+                  <p class="muted small">人设只影响 TA 的说话方式和做事风格（会议、讨论、定时汇报），不改变事实、权限和交付要求。</p>
                   <div class="row"><button class="btn primary" type="submit">保存人设</button></div>
                 </form>
               </aside>
@@ -394,7 +407,17 @@
         <div id="companySwitchList" class="choices company-switch-list"></div>
         <h2 style="margin-top:6px">新建公司</h2>
         <p class="muted small">新公司是空的，需要另外招聘员工、建项目；原有公司的数据不受影响。</p>
-        <form id="companySwitchCreateForm" class="row">
+        <form id="companySwitchCreateForm" class="stack">
+            <label>团队模板<select name="starter">
+              <option value="software">软件开发 · 4 人</option>
+              <option value="media">自媒体 · 4 人</option>
+              <option value="marketing">市场营销 · 3 人</option>
+              <option value="research">研究咨询 · 3 人</option>
+              <option value="personal">个人助理 · 2 人</option>
+              <option value="">完整团队 · 13 人</option>
+              <option value="custom">自定义 · 空公司</option>
+            </select></label>
+            <small class="muted">前五种模板包含示例项目和首次会议。手动开始发言后才调用模型。</small>
           <label class="grow">公司名称<input name="name" required maxlength="80" placeholder="例如：曜石智能科技" /></label>
           <button class="btn primary" type="submit">创建并切换</button>
         </form>
@@ -403,7 +426,7 @@
     <div id="gatherMinutesModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gatherMinutesTitle">
       <div class="modal-card gather-minutes-card-modal">
         <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px">
-          <h2 id="gatherMinutesTitle">聚会纪要</h2>
+          <h2 id="gatherMinutesTitle">会议纪要</h2>
           <button type="button" class="btn ghost" data-gather-minutes-close>关闭</button>
         </div>
         <div id="gatherMinutesBody" class="gather-minutes-body"></div>
@@ -427,6 +450,6 @@
     </dialog>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     <script src="./markdown-preview.bundle.js?v=lifecycle-1"></script>
-    <script src="./app.js?v=lifecycle-78"></script>
+    <script src="./app.js?v=lifecycle-80"></script>
   </body>
 </html>

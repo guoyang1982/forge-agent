@@ -1957,6 +1957,7 @@ export function lifecycleBoard(deps: LifecycleDeps, companyId: string): Record<s
     .prepare(
       `SELECT ${ITEM_COLUMNS} FROM company_work_items
        WHERE company_id = ? AND parent_id IS NULL AND flow_split_seq IS NULL AND flow_step_id IS NULL
+         AND state <> 'cancelled'
        ORDER BY updated_at DESC`,
     )
     .all(companyId) as ItemRow[];

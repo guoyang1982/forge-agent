@@ -4,13 +4,15 @@
 
 ## 方式一：安装桌面端
 
-1. 打开 [Forge Agent CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml)，选择最新成功的运行。
+1. 优先从 [Releases](https://github.com/guoyang1982/forge-agent/releases) 下载对应系统的安装包，核对同版本 SHA256SUMS 后跳到第 3 步。没有对应版本时，登录 GitHub 打开 [Forge Agent CI](https://github.com/guoyang1982/forge-agent/actions/workflows/ci.yml)，选择最新成功的运行。
 2. 在页面底部 **Artifacts** 下载对应安装包：
    - macOS：`forge-desktop-macos-latest`，解压后得到 `.dmg`
    - Windows：`forge-desktop-windows-latest`，解压后得到 `.exe`
 3. 安装并打开 Forge，添加一个本地项目目录。
 4. 打开 **设置 → 模型配置**，添加 API Key 并选择当前模型。
 5. 返回对话页，输入“解释这个项目的结构”，确认 Agent 能读取项目。
+
+想体验团队协作，可通过「窗口 → 公司」选择团队模板，详见[首次会议](company-guide.md#切换与新建公司)。
 
 安装包尚未签名。macOS 或 Windows 首次启动时可能显示安全提醒，详情见[桌面端指南](desktop-guide.md)。
 

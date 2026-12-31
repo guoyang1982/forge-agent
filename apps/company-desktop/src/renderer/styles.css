@@ -977,6 +977,9 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 .gather-minutes-link:hover { border-style: solid; }
 .gather-minutes-card-modal { width: min(560px, 100%); max-height: min(80vh, 720px); overflow: auto; }
 .gather-minutes-body { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.gather-minutes-body li { overflow-wrap: anywhere; }
+.gather-minutes-body li .row { flex-wrap: wrap; gap: 8px; margin: 6px 0 12px; }
+.gather-minutes-body li select { width: auto; min-width: 130px; max-width: 100%; }
 .gather-minutes-body ul { margin: 6px 0 0; padding-left: 18px; }
 .gather-form .row.wrap { gap: 10px; }
 .gather-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -1009,3 +1012,11 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 .persona-chip input:checked + span { background: var(--accent-wash); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .persona-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .person-persona { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+
+#officeFloor { display:grid; gap:16px; }
+.officeDesks { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:12px; }
+.officeDesk { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:6px 12px; padding:18px; text-align:left; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:14px; cursor:pointer; }
+.officeDesk:hover { border-color:var(--accent); background:var(--accent-wash); }
+.officeDesk > :first-child { grid-row:span 2; }
+.officeDesk > span:nth-last-child(-n+2) { grid-column:1/-1; font-size:13px; overflow-wrap:anywhere; }
+.officeStatus { color:var(--accent); border-top:1px solid var(--line); padding-top:10px; margin-top:8px; }

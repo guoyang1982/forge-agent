@@ -9,6 +9,8 @@ export type GatheringSpeakerKind = "human" | "employee" | "system";
 
 export type GatheringOutcome = {
   summary: string;
+  decisions?: string[];
+  actionWorkIds?: string[];
   agreements: string[];
   openQuestions: string[];
   suggestedActions: string[];
@@ -48,12 +50,12 @@ export const GATHERING_PLACES: Record<
   { label: string; maxRounds: number; tone: string }
 > = {
   meeting_room: {
-    label: "会议室",
+    label: "正式会议",
     maxRounds: 30,
     tone: "正式对齐：把事情说清楚、可推进；语气稳一点，但仍是当面商量，不是念稿汇报。",
   },
   tea_room: {
-    label: "茶水间",
+    label: "自由讨论",
     maxRounds: 20,
     tone: "摸杯水闲聊：更松、更短、可岔题；像真人聊天，不要开会腔。",
   },
@@ -112,6 +114,8 @@ function parseOutcome(raw: string | null): GatheringOutcome | null {
     const parsed = JSON.parse(raw) as Partial<GatheringOutcome>;
     return {
       summary: String(parsed.summary || "").trim(),
+      decisions: Array.isArray(parsed.decisions) ? parsed.decisions.filter((x) => typeof x === "string") : [],
+      actionWorkIds: Array.isArray(parsed.actionWorkIds) ? parsed.actionWorkIds.map((x) => typeof x === "string" ? x : "") : [],
       agreements: Array.isArray(parsed.agreements)
         ? parsed.agreements.map((item) => String(item || "").trim()).filter(Boolean)
         : [],
@@ -272,10 +276,10 @@ export class GatheringService {
     const placeLabel = placeMeta.label;
     const openLine =
       input.topicMode === "open"
-        ? `欢迎来到${placeLabel}。今天没有固定议题，先从「${topic}」聊起，大家随意接话就行。`
+        ? `${placeLabel}开始。今天没有固定议题，先从「${topic}」聊起，大家随意接话就行。`
         : input.place === "meeting_room"
-          ? `欢迎来到${placeLabel}。今天对齐议题：${topic}。请结合岗位依次发言，把分歧和结论说清楚。`
-          : `欢迎来到${placeLabel}。今天想聊：${topic}。轮流说说看法，互相接话。`;
+          ? `${placeLabel}开始。今天的议题是：${topic}。请结合岗位依次发言，把分歧和结论说清楚。`
+          : `${placeLabel}开始。今天想聊：${topic}。轮流说说看法，互相接话。`;
     this.addTurn({
       companyId: input.companyId,
       gatheringId: id,
@@ -375,6 +379,8 @@ export class GatheringService {
     this.get(companyId, gatheringId);
     const cleaned: GatheringOutcome = {
       summary: String(outcome.summary || "").trim().slice(0, 2_000),
+      decisions: (outcome.decisions || []).map((x) => x.trim().slice(0, 500)).filter(Boolean).slice(0, 12),
+      actionWorkIds: (outcome.actionWorkIds || []).slice(0, 12),
       agreements: (outcome.agreements || []).map((item) => String(item || "").trim()).filter(Boolean).slice(0, 12),
       openQuestions: (outcome.openQuestions || []).map((item) => String(item || "").trim()).filter(Boolean).slice(0, 12),
       suggestedActions: (outcome.suggestedActions || [])

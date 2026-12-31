@@ -1,4 +1,5 @@
 import {
+  GATHERING_MAX_ROUNDS,
   GATHERING_PLACES,
   GatheringError,
   GatheringService,
@@ -27,6 +28,9 @@ type EmployeeCapability = {
 };
 
 export type GatheringModuleDeps = {
+  createDraft: (input: {
+    companyId: string; projectId: string; ownerId: string; title: string; problem: string; expectedOutcome: string;
+  }) => string;
   generateDraft: (prompt: string, modelProfileId?: string) => Promise<string>;
   employeeCapability: (
     employee: {
@@ -211,7 +215,7 @@ async function speakAsEmployee(
     .slice(lastIndex + 1)
     .filter((turn, i) => turn.speakerKind !== "system" && flags[lastIndex + 1 + i] && turn.speakerId !== employeeId);
   const prompt = [
-    `你是「${employee.displayName}」，岗位：${title}。现在在${place.label}里发言。`,
+    `你是「${employee.displayName}」，岗位：${title}。现在请在${place.label}中发言。`,
     `氛围：${place.tone}`,
     ...(personaPromptBlock(employee.persona) ? [personaPromptBlock(employee.persona)] : []),
     gathering.topicMode === "open"
@@ -302,7 +306,7 @@ async function interjectAsEmployee(
   const place = GATHERING_PLACES[gathering.place];
   const persona = personaPromptBlock(employee.persona);
   const prompt = [
-    `你是「${employee.displayName}」，岗位：${title}。你正在${place.label}里听大家说话。`,
+    `你是「${employee.displayName}」，岗位：${title}。你正在${place.label}中听大家发言。`,
     ...(persona ? [persona] : []),
     gathering.topicMode === "open" ? `开场钩子：${gathering.topic}` : `议题：${gathering.topic}`,
     "",
@@ -331,24 +335,31 @@ async function interjectAsEmployee(
   }
 }
 
+// Providers sometimes emit a structured action despite the requested string array.
+function minuteLines(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => {
+    if (typeof entry === "string") return entry.trim();
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
+    return Object.entries(entry)
+      .filter(([, v]) => typeof v === "string" && v.trim())
+      .map(([key, v]) => `${key}：${String(v).trim()}`).join("；");
+  }).filter(Boolean).slice(0, 12).map((line) => line.slice(0, 2000));
+}
+
 function parseOutcomeJson(raw: string): GatheringOutcome | null {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = (fenced?.[1] || raw).trim();
   try {
     const parsed = JSON.parse(candidate) as Partial<GatheringOutcome>;
-    const summary = String(parsed.summary || "").trim();
+    const summary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
     if (!summary) return null;
     return {
       summary,
-      agreements: Array.isArray(parsed.agreements)
-        ? parsed.agreements.map((item) => String(item || "").trim()).filter(Boolean)
-        : [],
-      openQuestions: Array.isArray(parsed.openQuestions)
-        ? parsed.openQuestions.map((item) => String(item || "").trim()).filter(Boolean)
-        : [],
-      suggestedActions: Array.isArray(parsed.suggestedActions)
-        ? parsed.suggestedActions.map((item) => String(item || "").trim()).filter(Boolean)
-        : [],
+      decisions: minuteLines(parsed.decisions),
+      agreements: minuteLines(parsed.agreements),
+      openQuestions: minuteLines(parsed.openQuestions),
+      suggestedActions: minuteLines(parsed.suggestedActions),
     };
   } catch {
     return null;
@@ -364,14 +375,16 @@ async function concludeGathering(
   const place = GATHERING_PLACES[gathering.place];
   const prompt = [
     "你是数字公司的会场书记。请根据共享会场记录整理结论。",
-    `场所：${place.label}`,
+    `会议类型：${place.label}`,
     `主题：${gathering.topic}`,
     "",
     "## 会场记录",
     ...transcriptLines(turns, 60),
     "",
-    "只输出一个 JSON 对象，不要其它文字：",
-    '{"summary":"一段话总结","agreements":["共识"],"openQuestions":["未决"],"suggestedActions":["可执行建议"]}',
+    "只将会议明确通过的决定列入 decisions，未表决的提议放入 openQuestions，普通共识放入 agreements。不要编造决定、负责人或期限。",
+    "suggestedActions 每条是一项独立可执行的待办，包含明确的交付物。没有内容的字段使用空数组。",
+    "数组元素必须是纯文本字符串，不能是对象。只输出一个 JSON 对象，不要其它文字：",
+    '{"summary":"一段话总结","decisions":["已确认决策"],"agreements":["共识"],"openQuestions":["未决"],"suggestedActions":["可执行建议"]}',
   ].join("\n");
   let outcome: GatheringOutcome | null = null;
   try {
@@ -387,11 +400,14 @@ async function concludeGathering(
         ? `讨论暂告一段落。最后发言：${lastEmployee.speakerName}说「${clip(lastEmployee.body, 120)}」。`
         : `「${gathering.topic}」讨论已结束，尚未形成明确共识。`,
       agreements: [],
-      openQuestions: gathering.topicMode === "open" ? ["是否需要定一个正式议题再开会议室？"] : [],
+      openQuestions: gathering.topicMode === "open" ? ["是否需要明确议题后再召开正式会议？"] : [],
       suggestedActions: [],
     };
   }
-  return gatherings(context).setOutcome(gathering.companyId, gathering.id, outcome);
+  // Another stop request may have saved minutes and linked drafts while the model ran.
+  const service = gatherings(context);
+  const current = service.get(gathering.companyId, gathering.id);
+  return current.outcome ? current : service.setOutcome(gathering.companyId, gathering.id, outcome);
 }
 
 /** Soft-fail model errors so the room can pass the mic. */
@@ -426,7 +442,7 @@ async function tickOnce(
   }
   if (gathering.roundCount >= gathering.maxRounds) {
     const turns = service.turns(companyId, gatheringId);
-    // Soft stop: do not surprise-summarize; host can click 叫停并出纪要.
+    // Soft stop: do not surprise-summarize; host can click 结束会议并生成纪要.
     if (gathering.status === "live") {
       const note = service.addTurn({
         companyId,
@@ -434,7 +450,7 @@ async function tickOnce(
         speakerKind: "system",
         speakerId: "system",
         speakerName: "会场",
-        body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里：想接着聊点「再加 10 轮」，要收尾点「叫停并出纪要」。`,
+        body: `会议已暂停，已完成 ${gathering.maxRounds} 轮。${gathering.maxRounds < GATHERING_MAX_ROUNDS ? "可选择「延长会议」继续讨论，或" : "请选择"}「结束会议并生成纪要」。`,
         bumpRound: false,
       });
       gathering = service.setStatus(companyId, gatheringId, "paused");
@@ -504,7 +520,7 @@ async function tickOnce(
           speakerKind: "system",
           speakerId: "system",
           speakerName: "会场",
-          body: `已到本场轮数上限（${gathering.maxRounds}）。讨论先停在这里：想接着聊点「再加 10 轮」，要收尾点「叫停并出纪要」。`,
+          body: `会议已暂停，已完成 ${gathering.maxRounds} 轮。${gathering.maxRounds < GATHERING_MAX_ROUNDS ? "可选择「延长会议」继续讨论，或" : "请选择"}「结束会议并生成纪要」。`,
           bumpRound: false,
         });
         gathering = service.setStatus(companyId, gatheringId, "paused");
@@ -667,6 +683,47 @@ export function registerGatheringMethods(
       const extra = typeof params.extra === "number" ? params.extra : 10;
       const gathering = gatherings(context).addRounds(companyId, gatheringId, extra);
       return view(gathering, gatherings(context).turns(companyId, gatheringId));
+    } catch (error) {
+      wrapGatheringError(error);
+    }
+  });
+
+  register(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE_WORK, (params) => {
+    try {
+      const companyId = companyIdParam(params);
+      const gatheringId = stringParam(params, "gatheringId");
+      const ownerId = stringParam(params, "ownerId");
+      const index = params.actionIndex;
+      if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+        throw new GatheringError("无效的会议行动项");
+      }
+      const db = context.store.db;
+      const service = gatherings(context);
+      return db.transaction(() => {
+        const meeting = service.get(companyId, gatheringId);
+        const outcome = meeting.outcome;
+        const action = outcome?.suggestedActions[index];
+        if (meeting.status !== "done" || !outcome || !action) {
+          throw new GatheringError("未找到已结束会议的行动项");
+        }
+        if (!meeting.participantIds.includes(ownerId) || !db.prepare(
+          "SELECT 1 FROM company_employments WHERE company_id = ? AND employee_id = ? AND status = 'active'",
+        ).get(companyId, ownerId)) {
+          throw new GatheringError("请选择在职的参会员工作为负责人");
+        }
+        const ids = outcome.suggestedActions.map((_, i) => outcome.actionWorkIds?.[i] || "");
+        if (ids[index]) return { workItemId: ids[index] };
+        const workItemId = deps.createDraft({
+          companyId, projectId: stringParam(params, "projectId"), ownerId,
+          title: clip(action, 80),
+          problem: [`来源会议：${meeting.topic}（${meeting.id}）`, outcome.summary,
+            ...(outcome.decisions || []).map((decision) => `会议决策：${decision}`)].join("\n").slice(0, 4000),
+          expectedOutcome: action,
+        });
+        ids[index] = workItemId;
+        service.setOutcome(companyId, gatheringId, { ...outcome, actionWorkIds: ids });
+        return { workItemId };
+      }).immediate();
     } catch (error) {
       wrapGatheringError(error);
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.0-beta.1
+
+- 五种团队模板、办公室视图、总览中的会议决策和交付跟进。
+- 六种会议模板，纪要行动项可转为暂停的单人工作项，支持旧版纪要。
+- 中英文主页、自动发布与 SHA256SUMS。桌面安装包未签名，Android 使用调试签名。
+
 ## 2026-06 — 桌面端会话体验 + Agent 多任务能力
 
 详见 [docs/agent-capabilities.md](docs/agent-capabilities.md)。

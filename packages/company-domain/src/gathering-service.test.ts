@@ -67,6 +67,7 @@ describe("GatheringService", () => {
     const turns = f.gatherings.turns(f.company.id, gathering.id);
     expect(turns).toHaveLength(1);
     expect(turns[0]?.speakerKind).toBe("system");
+    expect(turns[0]?.body).toContain("正式会议");
     expect(turns[0]?.body).toContain("窗格最大化");
   });
 
@@ -83,7 +84,7 @@ describe("GatheringService", () => {
     });
     const opening = f.gatherings.turns(f.company.id, gathering.id)[0];
     expect(opening?.body).toContain("闲聊下");
-    expect(opening?.body).toContain("茶水间");
+    expect(opening?.body).toContain("自由讨论");
   });
 
   it("keeps a shared transcript and stops at max rounds", () => {
