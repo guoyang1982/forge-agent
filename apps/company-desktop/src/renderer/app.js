@@ -429,23 +429,40 @@ function boardFlow() {
   return flowById(state.board?.flowId);
 }
 
-async function showSetup() {
+$("#previewCompany").addEventListener("click", () => $("#companyDemo").showModal());
+
+let retryTimer;
+let retryCount = 0;
+function retryConnection(error) {
+  const seconds = [1, 2, 4, 8, 16][retryCount];
+  if (!seconds || !window.forgeCompany?.invoke) {
+    setStatus("连接失败：" + errorMessage(error) + "。请刷新或重启最新版 Forge。", true);
+    return;
+  }
+  retryCount++;
+  setStatus("公司服务暂时不可用，" + seconds + " 秒后重试…", true);
+  retryTimer = setTimeout(() => void loadAll({ reason: "retry" }), seconds * 1000);
+}
+
+async function showSetup(seq) {
   $("#setupPanel").classList.remove("hidden");
   let companies = [];
   try {
     const listed = await api().invoke(METHODS.listCompanies, {});
     companies = Array.isArray(listed) ? listed : [];
   } catch (error) {
-    setStatus(`连接失败：${errorMessage(error)}`, true);
+    if (seq === loadAllSeq) retryConnection(error);
     return;
   }
+  if (seq !== loadAllSeq) return;
+  retryCount = 0;
   const box = $("#existingCompanies");
   box.classList.toggle("hidden", companies.length === 0);
   $("#companyChoices").innerHTML = companies.map((company) =>
     `<button type="button" class="choice" data-open-company="${esc(company.id)}" data-company-name="${esc(company.name)}"><b>${esc(company.name)}</b><span>打开这家公司的看板</span></button>`,
   ).join("");
   $("#createCompanyTitle").textContent = companies.length ? "或创建一家新公司" : "创建你的数字公司";
-  $("#createCompanyHint").textContent = "选一个团队，给公司取个名字。创建后可在「组织」调整人员。";
+  $("#createCompanyHint").textContent = "首次使用？先看示例，或选择团队并命名。创建后打开「会议」查看议题，配置模型后再开始发言。";
   setStatus(companies.length ? "选择一家公司" : "还没有公司");
 }
 
@@ -481,12 +498,14 @@ let loadAllSeq = 0;
 
 async function loadAll(options = {}) {
   const { reason = "auto" } = options;
+  clearTimeout(retryTimer);
+  if (reason === "manual") retryCount = 0;
+  const seq = ++loadAllSeq;
   if (!state.companyId) {
-    await showSetup();
+    await showSetup(seq);
     return;
   }
   $("#setupPanel").classList.add("hidden");
-  const seq = ++loadAllSeq;
   state.loading = true;
   const refreshBtn = $("#refreshBtn");
   if (refreshBtn) {
@@ -518,6 +537,11 @@ async function loadAll(options = {}) {
       localStorage.setItem("forgeCompany.companyName", state.companyName);
     }
     const failed = results.filter((r) => r.status === "rejected");
+    if (failed.length === results.length) {
+      retryConnection(failed[0].reason);
+      return;
+    }
+    retryCount = 0;
     if (failed.length) {
       const msg = `部分数据没取到（${failed.length}）：${errorMessage(failed[0].reason)}`;
       setStatus(msg, true);

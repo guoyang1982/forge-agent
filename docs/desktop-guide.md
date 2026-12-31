@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases) 下载安装包，按同版本 SHA256SUMS 校验。Beta 1 的原始 macOS 包缺少完整的应用签名，请改用 `Forge-0.1.0-mac-arm64-fixed.dmg`。
+从 [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases) 下载安装包，按同版本 SHA256SUMS 校验。请选择最新测试版，退出旧版后再安装。
 
 ### macOS（Apple Silicon）
 
@@ -18,9 +18,15 @@ codesign --verify --deep --strict --verbose=1 /Applications/Forge.app
 
 ### Windows（x64）
 
-安装程序未签名。Beta 1 安装内容展开后约 7 GB，请额外预留临时空间。
+安装程序未签名。请为安装和解压预留临时空间。
 
-## 第一次使用
+## 体验数字公司
+
+在「窗口 → 公司」的首次设置页面点击「免配置体验」，查看本地示例会议。返回后，选择前五种模板中的一种，输入公司名称，再到「会议」查看首个议题。开始真实发言前请配置模型。
+
+如果启动时公司服务暂不可用，页面会在 1、2、4、8、16 秒后依次重试读取数据，不会重复提交创建操作。仍失败时点「刷新」。若提示「公司服务尚未连接」，请完全退出 Forge，确认打开的是最新安装的应用。
+
+## 第一次使用工作台
 
 1. 点击 **新增项目**，选择本地 Git 仓库或代码目录。
 2. 打开 **设置 → 模型配置**，添加至少一个模型 Profile。

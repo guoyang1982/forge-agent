@@ -1,3 +1,4 @@
+import { flattenDaemon } from "./flatten-daemon.mjs";
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -130,6 +131,7 @@ async function main() {
     }
   }
 
+  if (process.platform === "win32") flattenDaemon(daemonStaging);
   console.log("[prepare-electron-bundle] Done.");
 }
 

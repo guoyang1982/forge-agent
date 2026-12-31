@@ -134,6 +134,7 @@ jobs:
         run: pnpm --filter @forge/desktop run ${{ matrix.pack }}
 
       - name: Check Windows company bridge
+        timeout-minutes: 4
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -143,7 +144,12 @@ jobs:
             }
           }
 
+          $installer = Get-Item release/Forge-*-win-*.exe
+          if ($installer.Length -gt 600MB) { throw "Oversized Windows installer" }
+          node apps/desktop/scripts/test-packaged-company.mjs release/win-unpacked/Forge.exe
+
       - name: Verify final macOS disk image and application seal
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         run: bash apps/desktop/scripts/verify-macos-dmg.sh release/Forge-*-mac-*.dmg
 
@@ -193,6 +199,12 @@ jobs:
 
       - name: Pack Android APK
         run: pnpm pack:mobile:android
+
+      - name: Verify signed Android package
+        run: |
+          apk=(release/Forge-*-android.apk)
+          unzip -tq "${apk[0]}"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "${apk[0]}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

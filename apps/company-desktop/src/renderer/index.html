@@ -47,6 +47,21 @@
         </header>
 
         <section id="setupPanel" class="card setup hidden">
+          <button type="button" class="btn" id="previewCompany">免配置体验 · 查看示例会议</button>
+          <dialog id="companyDemo" aria-labelledby="demoTitle">
+            <form method="dialog" class="stack">
+              <small class="muted">本地示例 · 不调用模型，也不创建公司</small>
+              <h2 id="demoTitle">星河团队 · 上线评审</h2>
+              <p>本周能否开放全量注册？</p>
+              <p><b>产品</b>　首批 20 名用户中有 3 人反馈登录失败。</p>
+              <p><b>工程</b>　已定位到验证码过期，今天可以修复。</p>
+              <p><b>测试</b>　建议先回归过期和重发流程。</p>
+              <details><summary>查看决议与分工</summary>
+                <p>暂缓开放。工程今天交付补丁，测试明早提交回归报告，产品确认通过后开放注册。</p>
+              </details>
+              <button class="btn primary">返回团队选择</button>
+            </form>
+          </dialog>
           <div id="existingCompanies" class="stack hidden">
             <h2>打开已有公司</h2>
             <p class="muted">这台机器上已经有公司。打开后直接看看板。</p>

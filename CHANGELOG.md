@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.0-beta.3
+
+- 公司首次设置增加免配置示例会议，连接暂时失败时自动重试读取。
+- Windows 打包去重，桌面端使用实际应用验证公司创建和同步，Android 校验 APK 签名。
+- Preview a sample meeting offline, retry failed Company reads and reduce duplicate Windows dependencies.
+
 ## v0.1.0-beta.2
 
 - 修复安装版公司窗口缺少 preload-api.cjs 导致「公司服务尚未连接」。macOS 和 Windows 在发布前核对实际打包文件。
