@@ -22,6 +22,8 @@ Build a team in **Forge Company**, assign work to specialists, and review what t
 
 ## Quick start
 
+**Try Company without an API key.** Open Window → Company (⌘2 on Mac). On the setup screen, choose **免配置体验** and expand the sample decision to see who owns each follow-up. This read-only example runs locally and creates no records. To try a real meeting, return to setup and choose a starter team.
+
 1. [Download the desktop app](#download) and open a local test project.
 2. Go to **Settings → Model configuration** (设置 → 模型配置). Enter your provider’s API key and select a model.
 3. In the workbench, try “Find the entry point and test command. Show me which files support your answer. Leave the files unchanged.”
@@ -149,7 +151,7 @@ Keep your computer and Forge daemon online. WeChat also needs the Channel Gatewa
 
 ## Download
 
-> Early development. Use the **mac-arm64-fixed.dmg** build for Beta 1. It is ad hoc signed, without Apple notarization. Windows is unsigned. Start with a test project.
+> Early development. Choose the newest beta for your platform. macOS is ad hoc signed, without Apple notarization. Windows is unsigned. Start with a test project.
 
 Check [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases) first. Each automated release includes SHA256SUMS. Android APKs use debug signing for internal testing and are included only in prereleases.
 

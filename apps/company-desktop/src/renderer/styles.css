@@ -1020,3 +1020,7 @@ legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; colo
 .officeDesk > :first-child { grid-row:span 2; }
 .officeDesk > span:nth-last-child(-n+2) { grid-column:1/-1; font-size:13px; overflow-wrap:anywhere; }
 .officeStatus { color:var(--accent); border-top:1px solid var(--line); padding-top:10px; margin-top:8px; }
+
+#companyDemo { width: min(480px, 90vw); padding: 26px; border: 0; border-radius: 16px; line-height: 1.65; color: #24334b; background: white; }
+#companyDemo::backdrop { background: rgb(20 30 50 / 40%); }
+#companyDemo summary { cursor: pointer; color: #335cb4; }

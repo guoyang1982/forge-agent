@@ -14,7 +14,7 @@
 
 想体验团队协作，可通过「窗口 → 公司」选择团队模板，详见[首次会议](company-guide.md#切换与新建公司)。
 
-Beta 1 的 Mac 安装包请选择文件名以 `mac-arm64-fixed.dmg` 结尾的版本。macOS 或 Windows 首次启动时可能显示安全提醒，详情见[桌面端指南](desktop-guide.md)。
+请选择最新测试版，Mac 安装包以 `mac-arm64.dmg` 结尾。macOS 或 Windows 首次启动时可能显示安全提醒，详情见[桌面端指南](desktop-guide.md)。
 
 ## 方式二：从源码安装 CLI
 
