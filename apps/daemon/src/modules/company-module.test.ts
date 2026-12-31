@@ -170,6 +170,23 @@ describe("company module", () => {
     );
   });
 
+  it.each([["software", 4], ["media", 4], ["marketing", 3], ["research", 3], ["personal", 2], ["custom", 0]] as const)(
+    "creates %s without dispatching or granting workspace access",
+    async (starter, count) => {
+      const { router, company, wake } = companyRouterFixture();
+      const { id: companyId } = await router.handleUntyped("company.create", { name: "体验", starter }, rpcContext()) as { id: string };
+      const team = company.org.tree(companyId).employees;
+      expect(team).toHaveLength(count);
+      expect(team.every((e) => !e.workspaces.length)).toBe(true);
+      const board = await router.handleUntyped(DAEMON_COMPANY_METHODS.BOARD_GET, { companyId }, rpcContext()) as { projects: unknown[] };
+      expect(board.projects).toHaveLength(count ? 1 : 0);
+      const list = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_LIST, { companyId }, rpcContext()) as { gatherings: unknown[] };
+      expect(list.gatherings).toHaveLength(count ? 1 : 0);
+      if (count) expect(list.gatherings[0]).toMatchObject({ roundCount: 0, participantIds: team.map((e) => e.id) });
+      expect(wake.calls).toBe(0);
+    },
+  );
+
   it("registers company.create and returns the company", async () => {
     const { router } = companyRouterFixture();
 
@@ -269,7 +286,14 @@ describe("company module", () => {
       { companyId: created.id, workspaceId: "ws-docs" },
       rpcContext(),
     ) as { updated: number; workspaceId: string };
-    expect(granted).toMatchObject({ updated: 12, workspaceId: "ws-docs" });
+    const active = company.org.tree(created.id).employees.filter((employee) => employee.status === "active");
+    expect(active.length).toBeGreaterThan(0);
+    expect(granted).toMatchObject({ updated: active.length, workspaceId: "ws-docs" });
+    for (const employee of active) {
+      expect(employee.workspaces).toContainEqual(expect.objectContaining({
+        workspaceId: "ws-docs", mode: "write", isDefault: true,
+      }));
+    }
     const again = await router.handleUntyped(
       DAEMON_COMPANY_METHODS.EMPLOYEES_GRANT_DEFAULT_WORKSPACE,
       { companyId: created.id, workspaceId: "ws-docs" },
@@ -295,12 +319,14 @@ describe("company module", () => {
       store.db.prepare(`SELECT id, root_path AS rootPath FROM core_workspaces WHERE id = ?`)
         .get("1789031917157-e22fb"),
     ).toEqual({ id: "1789031917157-e22fb", rootPath: cwd });
-    expect(
-      store.db.prepare(
-        `SELECT COUNT(*) AS n FROM company_employee_workspaces
-         WHERE company_id = ? AND workspace_id = ?`,
-      ).get(created.id, "1789031917157-e22fb"),
-    ).toEqual({ n: 12 });
+    const activeIds = company.org.tree(created.id).employees
+      .filter((employee) => employee.status === "active").map((employee) => employee.id).sort();
+    expect(activeIds.length).toBeGreaterThan(0);
+    const grantedIds = store.db.prepare(
+      `SELECT employee_id FROM company_employee_workspaces
+       WHERE company_id = ? AND workspace_id = ? AND mode = 'write' AND is_default = 1`,
+    ).pluck().all(created.id, "1789031917157-e22fb");
+    expect(grantedIds.sort()).toEqual(activeIds);
   });
 
   it("decides and reads the latest versioned delivery gate", async () => {
@@ -393,6 +419,78 @@ describe("company module", () => {
       companyId: created.id, gatheringId: opened.gathering.id, extra: 10,
     }, rpcContext()) as { gathering: { maxRounds: number } };
     expect(extended.gathering.maxRounds).toBe(50);
+  });
+
+  it("converts a legacy suggestion without treating agreement as a decision", async () => {
+    const { router, company, store } = companyRouterFixture();
+    const companyId = company.companies.create({ name: "旧会议" }).id;
+    const ownerId = hireEmployee(company, companyId).id;
+    const goalId = company.work.createGoal({ companyId, ownerId, title: "交付" }).id;
+    const projectId = company.work.createProject({ companyId, goalId, title: "导出" }).id;
+    const { gathering } = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE, {
+      companyId, place: "tea_room", topicMode: "open", topic: "导出",
+      participantIds: [ownerId, hireEmployee(company, companyId).id],
+    }, rpcContext()) as { gathering: { id: string } };
+    const legacy = { summary: "讨论导出", agreements: ["考虑 PDF"], openQuestions: [], suggestedActions: ["评估 PDF"] };
+    store.db.prepare("UPDATE company_gatherings SET status = 'done', outcome_json = ? WHERE id = ?")
+      .run(JSON.stringify(legacy), gathering.id);
+    const ref = { companyId, gatheringId: gathering.id };
+    const result = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE_WORK,
+      { ...ref, projectId, ownerId, actionIndex: 0 }, rpcContext()) as { workItemId: string };
+    const detail = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_GET, ref, rpcContext());
+    expect(detail).toMatchObject({ gathering: { outcome: {
+      ...legacy, decisions: [], actionWorkIds: [result.workItemId],
+    } } });
+  });
+
+  it("turns a saved meeting action into one scoped draft without dispatch", async () => {
+    const { router, company, store, wake } = companyRouterFixture({
+      generateDraft: async () => JSON.stringify({
+        summary: "导出范围", decisions: ["导出全部筛选结果"], openQuestions: ["日期格式"],
+        suggestedActions: [{ 任务: "编写用例", 验收: "覆盖空表" }, "实现 CSV 导出"], actionWorkIds: ["fake", "fake"],
+      }),
+    });
+    const companyId = company.companies.create({ name: "会议团队" }).id;
+    const other = company.companies.create({ name: "其他团队" }).id;
+    const ownerId = hireEmployee(company, companyId).id;
+    const goalId = company.work.createGoal({ companyId, ownerId, title: "交付" }).id;
+    const projectId = company.work.createProject({ companyId, goalId, title: "导出" }).id;
+    const outsider = hireEmployee(company, other).id;
+    const { gathering } = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE, {
+      companyId, place: "meeting_room", topicMode: "fixed", topic: "需求评审",
+      participantIds: [ownerId, hireEmployee(company, companyId).id],
+    }, rpcContext()) as { gathering: { id: string } };
+    const ref = { companyId, gatheringId: gathering.id };
+    const convert = (extra = {}) => router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_CREATE_WORK,
+      { ...ref, projectId, actionIndex: 1, ownerId, ...extra }, rpcContext()) as Promise<{ workItemId: string }>;
+    await expect(convert()).rejects.toThrow();
+    await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_STOP, ref, rpcContext());
+    await expect(convert({ companyId: other, ownerId: outsider })).rejects.toThrow();
+    await expect(convert({ ownerId: outsider })).rejects.toThrow();
+    await expect(convert({ actionIndex: 2 })).rejects.toThrow();
+    const foreignGoal = company.work.createGoal({ companyId: other, ownerId: outsider, title: "其他" });
+    const foreignProject = company.work.createProject({ companyId: other, goalId: foreignGoal.id, title: "其他" });
+    await expect(convert({ projectId: foreignProject.id })).rejects.toThrow();
+    const created = await convert();
+    expect(await convert()).toEqual(created);
+    const rows = store.db.prepare("SELECT id, state, owner_id, problem, expected_outcome FROM company_work_items WHERE company_id = ?").all(companyId);
+    expect(rows).toEqual([expect.objectContaining({
+      id: created.workItemId, state: "draft", owner_id: ownerId,
+      expected_outcome: "实现 CSV 导出", problem: expect.stringContaining("导出全部筛选结果"),
+    })]);
+    const saved = await router.handleUntyped(DAEMON_COMPANY_METHODS.GATHERINGS_GET, ref, rpcContext());
+    expect(saved).toMatchObject({ gathering: { outcome: {
+      suggestedActions: ["任务：编写用例；验收：覆盖空表", "实现 CSV 导出"],
+      decisions: ["导出全部筛选结果"], actionWorkIds: ["", created.workItemId],
+    } } });
+    const board = await router.handleUntyped(DAEMON_COMPANY_METHODS.BOARD_GET, { companyId }, rpcContext());
+    expect(board).toMatchObject({ items: [expect.objectContaining({
+      id: created.workItemId, status: "paused", projectId, assigneeId: ownerId,
+    })] });
+    const detail = await router.handleUntyped(DAEMON_COMPANY_METHODS.WORK_ITEMS_LIFECYCLE,
+      { companyId, workItemId: created.workItemId }, rpcContext());
+    expect(detail).toMatchObject({ title: "实现 CSV 导出", status: "paused", stepId: "do" });
+    expect(wake.calls).toBe(0);
   });
 
   it("lets a colleague cut in and lets a speaker pass without using a round", async () => {

@@ -53,14 +53,24 @@ const METHODS = {
   gatheringsSay: "company.gatherings.say",
   gatheringsTick: "company.gatherings.tick",
   gatheringsStop: "company.gatherings.stop",
+  gatheringsCreateWork: "company.gatherings.createWork",
   gatheringsPause: "company.gatherings.pause",
   gatheringsResume: "company.gatherings.resume",
   gatheringsAddRounds: "company.gatherings.addRounds",
 };
 
+const MEETING_TEMPLATES = [
+  { name: "需求评审", agenda: "明确用户、范围、边界条件和验收标准" },
+  { name: "头脑风暴", agenda: "先提出不同思路，再比较可行性并选出待验证的方案", informal: true },
+  { name: "工作例会", agenda: "依次汇报进展、阻塞和下一步，明确协作事项" },
+  { name: "技术评审", agenda: "比较实现方案，检查兼容性、风险、测试和回滚计划" },
+  { name: "决策会议", agenda: "列出候选方案和取舍，区分已确认决策和未决问题" },
+  { name: "自由讨论", agenda: "分享观察和疑问，自由接话，不强求结论", informal: true },
+];
+
 const GATHER_PLACES = {
-  meeting_room: { label: "会议室", hint: "正式对齐、谈需求", rounds: 30 },
-  tea_room: { label: "茶水间", hint: "轻松闲聊", rounds: 20 },
+  meeting_room: { label: "正式会议", hint: "评审需求、形成结论", rounds: 30 },
+  tea_room: { label: "自由讨论", hint: "轻松闲聊", rounds: 20 },
 };
 /** Short remarks (cut-ins, "no add") keep the round of the turn before them. */
 function gatherBriefFlags(turns) {
@@ -232,6 +242,7 @@ const state = {
   gatheringAutoToken: 0,
   gatherMinutesOpen: false,
   gatherDraft: {
+    template: "",
     place: "meeting_room",
     topicMode: "fixed",
     topic: "",
@@ -434,9 +445,7 @@ async function showSetup() {
     `<button type="button" class="choice" data-open-company="${esc(company.id)}" data-company-name="${esc(company.name)}"><b>${esc(company.name)}</b><span>打开这家公司的看板</span></button>`,
   ).join("");
   $("#createCompanyTitle").textContent = companies.length ? "或创建一家新公司" : "创建你的数字公司";
-  $("#createCompanyHint").textContent = companies.length
-    ? "新公司是空的，要另外招聘员工、建项目。"
-    : "创建后在「组织」里招聘员工、建项目，然后登记第一个想法。";
+  $("#createCompanyHint").textContent = "选一个团队，给公司取个名字。创建后可在「组织」调整人员。";
   setStatus(companies.length ? "选择一家公司" : "还没有公司");
 }
 
@@ -520,7 +529,7 @@ async function loadAll(options = {}) {
       if (reason === "manual") toast("看板已刷新");
     }
     if (state.selectedId) await loadDetail(state.selectedId, { quiet: true });
-    if (state.view === "gatherings" || state.gatheringId) {
+    if (["overview", "office", "gatherings"].includes(state.view) || state.gatheringId) {
       await loadGatherings({ quiet: true });
     }
     if (seq !== loadAllSeq) return;
@@ -560,7 +569,7 @@ async function loadGatherings({ quiet = false } = {}) {
       }
     }
   } catch (error) {
-    if (!quiet) toast(`读取聚会失败：${errorMessage(error)}`, true);
+    if (!quiet) toast(`读取会议失败：${errorMessage(error)}`, true);
   }
 }
 
@@ -600,6 +609,7 @@ async function loadDetail(id, { quiet = false } = {}) {
 const PAGE_TEXT = {
   work: ["工作", "所有流程里的任务按当前状态汇总。这里不是流程模板，列表示任务现在停在哪。"],
   board: ["看板", "从调研到完成一条线。列是流程步骤，写明谁负责、产出什么。"],
+  office: ["办公室", "查看员工当前负责的工作和参加的会议，点击卡片查看详情。"],
   overview: ["总览", "等你处理的事、各项目进展和员工表现。"],
   projects: ["项目", "一个项目就是一个产品或一份代码。在这里提需求、看进展；需求怎么做，提的时候再选。"],
   organization: ["组织", "部门、员工和岗位。点开某个人，可以安排一件事、按周期反复做，或设定 TA 的人设。"],
@@ -607,7 +617,7 @@ const PAGE_TEXT = {
   newItem: ["新需求", "一句话说清要什么，再按这次的大小选怎么做。登记后负责的员工马上开始处理。"],
   flows: ["流程设置", "每一步写清谁负责、交什么、要不要你确认、能不能跳过。看板的列就是这里的步骤。"],
   item: ["工作台", "看产出物、讨论修改、确认或退回。"],
-  gatherings: ["聚会", "把数字员工拉到会议室或茶水间，共用一份会场记录轮流对答；可叫停并出纪要。"],
+  gatherings: ["会议", "邀请数字员工参加正式会议或自由讨论，结束后查看会议纪要。"],
 };
 
 function showPage(view) {
@@ -645,6 +655,7 @@ function render() {
   if (state.view === "work") renderWorkPanel();
   if (state.view === "board") renderBoard();
   if (state.view === "overview") renderOverview();
+  if (state.view === "office") renderOffice();
   if (state.view === "projects") renderProjects();
   if (state.view === "organization") renderOrganization();
   if (state.view === "publishAccounts") renderPublishSettings();
@@ -2312,9 +2323,42 @@ async function act(action, extra = {}) {
 
 // ─── overview ───────────────────────────────────────────────────────────
 
+function renderOffice() {
+  const staff = employees();
+  $("#officeCount").textContent = staff.length;
+  const groups = new Map();
+  for (const person of staff) {
+    const department = departmentOf(person)?.name || "未分组";
+    if (!groups.has(department)) groups.set(department, []);
+    const meeting = state.gatherings.find((m) => m.status === "live" && m.participantIds.includes(person.id));
+    const tasks = (state.board?.items || []).filter((i) => i.assigneeId === person.id && !["done","dropped"].includes(i.status));
+    const task = tasks.find((i) => i.status === "running") || tasks[0];
+    const status = meeting ? (meeting.roundCount ? "参会" : "待开会") : task ? STATUS_LABEL[task.status] || "负责中" : "空闲";
+    const link = meeting ? `data-gather-open="${esc(meeting.id)}"` : task ? `data-open="${esc(task.id)}"` : `data-edit-employee="${esc(person.id)}"`;
+    groups.get(department).push(`<button class="officeDesk" type="button" ${link}>
+      ${avatarHtml(person.displayName, positionOf(person)?.title || "", true)}
+      <strong>${esc(person.displayName)}</strong><small>${esc(positionOf(person)?.title || "")}</small>
+      <span class="officeStatus">${esc(status)}</span>
+      <span>${esc(meeting?.topic || task?.title || "查看员工资料")}</span></button>`);
+  }
+  $("#officeFloor").innerHTML = [...groups].map(([name, desks]) =>
+    `<section class="card"><h2>${esc(name)} · ${desks.length}</h2><div class="officeDesks">${desks.join("")}</div></section>`
+  ).join("") || '<button class="btn" data-nav="organization">去组织招聘第一位员工</button>';
+}
+
 function renderOverview() {
   const items = state.board?.items || [];
   const count = (fn) => items.filter(fn).length;
+  const meetings = state.gatherings.slice(0, 3);
+  const recent = items.filter((i) => ["done", "paused", "returned"].includes(i.status)).slice(0, 3);
+  $("#companyBrief").innerHTML = `<div class="grid-2">
+    <section class="card"><h2>会议与决策</h2>${meetings.map((m) =>
+      `<button class="list-btn" data-gather-open="${esc(m.id)}"><b>${m.status === "live" && !m.roundCount ? "开始体验" : GATHER_STATUS[m.status]}</b>
+       <span>${esc(m.outcome?.decisions?.[0] || m.topic)}</span><span>→</span></button>`
+    ).join("") || '<button class="btn" data-nav="gatherings">发起会议</button>'}</section>
+    <section class="card"><h2>交付与跟进</h2>${recent.map((i) =>
+      `<button class="list-btn" data-open="${esc(i.id)}"><b>${esc(STATUS_LABEL[i.status])}</b><span>${esc(i.title)}</span><span>→</span></button>`
+    ).join("") || '<button class="btn" data-nav="office">去办公室查看团队</button>'}</section></div>`;
   const stats = [
     ["amber", "待你处理", count((i) => i.status === "wait_you"), "mine"],
     ["blue", "执行中", count((i) => i.status === "running" || i.status === "queued"), "all"],
@@ -2511,14 +2555,31 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function gatherOutcomeHtml(outcome) {
+function gatherOutcomeHtml(outcome, meeting) {
   if (!outcome) return "";
+  const projectOptions = projects().map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("");
+  const owners = employees().filter((p) => meeting.participantIds.includes(p.id));
+  const options = owners.map((p) => `<option value="${esc(p.id)}">${esc(p.displayName)}</option>`).join("");
+  const actions = (outcome.suggestedActions || []).map((action, i) => {
+    const linked = outcome.actionWorkIds?.[i];
+    const controls = linked
+      ? `<button type="button" class="btn" data-meeting-work="${esc(linked)}">查看工作项</button>`
+      : !projectOptions ? "请先在「项目」中新建项目"
+      : options
+        ? `<select data-action="project-${i}" aria-label="行动项 ${i + 1} 所属项目"><option value="">选择项目</option>${projectOptions}</select>
+           <select data-action="${i}" aria-label="行动项 ${i + 1} 负责人"><option value="">选择负责人</option>${options}</select>
+           <button type="button" class="btn" data-meeting-action="${i}">转为工作项</button>`
+        : "暂无在职参会员工";
+    return `<li>${esc(action)}<div class="row">${controls}</div></li>`;
+  }).join("");
   return `<p>${esc(outcome.summary || "")}</p>${
+    outcome.decisions?.length ? `<div><strong>已确认决策</strong><ul>${outcome.decisions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
+  }${
     outcome.agreements?.length ? `<div><small class="muted">共识</small><ul>${outcome.agreements.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
   }${
     outcome.openQuestions?.length ? `<div><small class="muted">未决</small><ul>${outcome.openQuestions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
   }${
-    outcome.suggestedActions?.length ? `<div><small class="muted">建议</small><ul>${outcome.suggestedActions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""
+    actions ? `<div><strong>行动项</strong> <small class="muted">创建草稿，不自动派发</small><ul>${actions}</ul></div>` : ""
   }`;
 }
 
@@ -2529,7 +2590,18 @@ function renderGatherMinutesModal() {
   const outcome = state.gatheringDetail?.gathering?.outcome;
   const open = Boolean(state.gatherMinutesOpen && outcome);
   modal.classList.toggle("hidden", !open);
-  if (open) body.innerHTML = gatherOutcomeHtml(outcome);
+  if (open) {
+    const meeting = state.gatheringDetail.gathering;
+    const previous = new Map();
+    if (body.dataset.meeting === meeting.id) {
+      for (const select of body.querySelectorAll("select")) previous.set(select.dataset.action, select.value);
+    }
+    body.dataset.meeting = meeting.id;
+    body.innerHTML = gatherOutcomeHtml(outcome, meeting);
+    for (const select of body.querySelectorAll("select")) {
+      select.value = previous.get(select.dataset.action) || "";
+    }
+  }
 }
 
 async function startGatheringAuto() {
@@ -2565,14 +2637,14 @@ async function startGatheringAuto() {
       await loadGatherings({ quiet: true });
       if (!result?.speeches) {
         if (result.gathering?.status === "paused") {
-          toast("已到轮数上限，自动接话已停。可「再加 10 轮」接着聊，或「叫停并出纪要」");
+          toast("会议已暂停，已达到本次设定的轮数。");
         } else {
-          toast("暂时没人发得出言，已停止自动接话");
+          toast("暂无新发言，已停止自动接话");
         }
         break;
       }
       if (result.gathering?.status === "paused") {
-        toast("已到轮数上限，自动接话已停。可「再加 10 轮」接着聊，或「叫停并出纪要」");
+        toast("会议已暂停，已达到本次设定的轮数。");
         break;
       }
       if (result.gathering?.status === "done") break;
@@ -2597,6 +2669,7 @@ function renderGatherings() {
   const panel = $("#gatheringsPanel");
   if (!panel) return;
   const draft = state.gatherDraft;
+  const template = MEETING_TEMPLATES.find((t) => t.name === draft.template);
   const people = employees();
   const selected = new Set(draft.participantIds || []);
   const list = state.gatherings || [];
@@ -2625,10 +2698,10 @@ function renderGatherings() {
       const on = g.id === state.gatheringId;
       return `<button type="button" class="gather-item${on ? " on" : ""}" data-gather-open="${esc(g.id)}"><b>${esc(g.topic)}</b><small class="muted">${esc(place)} · ${esc(GATHER_STATUS[g.status] || g.status)} · ${g.roundCount}/${g.maxRounds} 轮</small></button>`;
     }).join("")
-    : `<p class="muted small">还没有聚会。右边选人开一场。</p>`;
-  let roomHtml = `<div class="card empty-note"><p class="muted">选一场进行中的聚会，或新建一场：共用一份会场记录，一人说完大家都能听到，再轮流对答。</p></div>`;
+    : `<p class="muted small">暂无会议记录。</p>`;
+  let roomHtml = `<div class="card empty-note"><p class="muted">选择会议查看记录，或邀请至少两名员工发起会议。</p></div>`;
   if (gathering) {
-    const placeLabel = gathering.placeLabel || GATHER_PLACES[gathering.place]?.label || gathering.place;
+    const placeLabel = GATHER_PLACES[gathering.place]?.label || gathering.placeLabel || gathering.place;
     const faces = (gathering.participantIds || [])
       .map((id) => {
         const person = people.find((p) => p.id === id);
@@ -2649,7 +2722,7 @@ function renderGatherings() {
       ? `<div class="gather-turn system"><div><span class="avatar">记</span></div><div>
           <button type="button" class="gather-minutes-link" data-gather-minutes-open>
             <b>纪要已生成</b>
-            <small class="muted">${esc(clipText(outcome.summary || "点击查看共识、未决与建议", 72))}</small>
+            <small class="muted">${esc(clipText(outcome.summary || "点击查看决策、未决问题与行动项", 72))}</small>
           </button>
         </div></div>`
       : "";
@@ -2673,9 +2746,9 @@ function renderGatherings() {
               <button type="button" class="btn ghost" data-gather-pause>暂停</button>` : ""}
             ${paused && !atCap ? `<button type="button" class="btn" data-gather-resume ${busy ? "disabled" : ""}>继续</button>
               <button type="button" class="btn primary" data-gather-auto-start ${busy ? "disabled" : ""}>自动接话</button>` : ""}
-            ${!done && atCap && gathering.maxRounds < GATHER_MAX_ROUNDS ? `<button type="button" class="btn" data-gather-add-rounds ${busy ? "disabled" : ""}>再加 ${GATHER_EXTRA_ROUNDS} 轮</button>` : ""}
+            ${!done && atCap && gathering.maxRounds < GATHER_MAX_ROUNDS ? `<button type="button" class="btn" data-gather-add-rounds ${busy ? "disabled" : ""}>延长会议（+${Math.min(GATHER_EXTRA_ROUNDS, GATHER_MAX_ROUNDS - gathering.maxRounds)} 轮）</button>` : ""}
             ${!done && atCap && gathering.maxRounds >= GATHER_MAX_ROUNDS ? `<span class="muted small">已到 ${GATHER_MAX_ROUNDS} 轮上限</span>` : ""}
-            ${!done ? `<button type="button" class="btn primary" data-gather-stop ${busy && !auto ? "disabled" : ""}>叫停并出纪要</button>` : ""}
+            ${!done ? `<button type="button" class="btn primary" data-gather-stop ${busy && !auto ? "disabled" : ""}>结束会议并生成纪要</button>` : ""}
             ${done && outcome ? `<button type="button" class="btn" data-gather-minutes-open>查看纪要</button>` : ""}
           </div>
         </div>
@@ -2691,31 +2764,36 @@ function renderGatherings() {
   panel.innerHTML = `
     <aside class="gather-side">
       <section class="card gather-form">
-        <h2>开一场</h2>
-        <p class="muted small">至少选 2 人，共用会场记录轮流对答。每人说一句算一轮。</p>
+        <h2>发起会议</h2>
+        <p class="muted small">至少选择 2 名员工。正常发言计一轮，插话和略过不计轮数。</p>
         <form id="gatherCreateForm" class="stack">
-          <label>场所<select name="place">${placeOptions}</select></label>
+          <label>会议模板<select name="template">
+            <option value="">自定义</option>
+            ${MEETING_TEMPLATES.map((t) => `<option ${t === template ? "selected" : ""}>${t.name}</option>`).join("")}
+          </select></label>
+          ${template ? `<small class="muted">议程：${template.agenda}</small>` : ""}
+          <label>会议类型<select name="place">${placeOptions}</select></label>
           <label>主题模式<select name="topicMode">
             <option value="fixed" ${draft.topicMode === "fixed" ? "selected" : ""}>指定主题</option>
-            <option value="open" ${draft.topicMode === "open" ? "selected" : ""}>开放闲聊</option>
+            <option value="open" ${draft.topicMode === "open" ? "selected" : ""}>开放主题</option>
           </select></label>
           <label>主题 / 开场<input name="topic" maxlength="200" required value="${esc(draft.topic)}" placeholder="${draft.topicMode === "open" ? "例如：最近各自卡住什么" : "例如：窗格最大化要不要进 v1"}" /></label>
           <label>主持人<select name="hostEmployeeId">${hostOptions}</select></label>
           <div>
-            <span class="field-label">参与人（已选 ${selected.size} 人）</span>
+            <span class="field-label">参会人（已选 ${selected.size} 人）</span>
             <div class="gather-people">${personChips}</div>
           </div>
           <label>轮数<input name="maxRounds" type="number" min="2" max="${GATHER_MAX_ROUNDS}" step="1" value="${esc(String(draft.maxRounds || GATHER_PLACES[draft.place]?.rounds || 30))}" />
-            <small class="muted">2～${GATHER_MAX_ROUNDS}，到点会先停下，可以再加轮</small></label>
+            <small class="muted">2～${GATHER_MAX_ROUNDS}，达到设定轮数后自动暂停</small></label>
           <label class="gather-person${draft.autoStart ? " on" : ""}" style="align-self:flex-start">
             <input type="checkbox" name="autoStart" ${draft.autoStart ? "checked" : ""} />
-            <span>开场后自动接话</span>
+            <span>会议开始后自动接话</span>
           </label>
-          <button class="btn primary" type="submit" ${busy || selected.size < 2 ? "disabled" : ""}>开始讨论</button>
+          <button class="btn primary" type="submit" ${busy || selected.size < 2 ? "disabled" : ""}>发起会议</button>
         </form>
       </section>
       <section class="card">
-        <h2>最近聚会</h2>
+        <h2>会议记录</h2>
         <div class="gather-list">${listHtml}</div>
       </section>
     </aside>
@@ -3801,6 +3879,7 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.dataset.editEmployee) {
+    if (state.view === "office") showPage("organization");
     state.workAssign = "";
     state.workAssignEmployee = "";
     state.orgTab = "people";
@@ -3816,10 +3895,11 @@ document.addEventListener("click", async (event) => {
   if (target.dataset.nav) {
     const next = target.dataset.nav;
     showPage(next);
-    if (next === "gatherings") void loadGatherings().then(() => renderGatherings());
+    if (["overview", "office", "gatherings"].includes(next)) void loadAll();
     return;
   }
   if (target.dataset.gatherOpen) {
+    if (state.view !== "gatherings") showPage("gatherings");
     stopGatheringAuto();
     state.gatheringId = target.dataset.gatherOpen;
     state.gatheringBusy = true;
@@ -3838,6 +3918,37 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
+  if (target.dataset.meetingWork) {
+    if (state.gatheringDetail?.gathering?.companyId !== state.companyId) return;
+    state.gatherMinutesOpen = false;
+    renderGatherMinutesModal();
+    return openItem(target.dataset.meetingWork);
+  }
+  if (target.hasAttribute("data-meeting-action")) {
+    const meeting = state.gatheringDetail?.gathering;
+    if (!meeting || meeting.companyId !== state.companyId || meeting.id !== state.gatheringId) return;
+    const [project, owner] = target.parentElement.querySelectorAll("select");
+    const projectId = project?.value;
+    if (!projectId) return toast("请先选择所属项目", true);
+    const ownerId = owner?.value;
+    if (!ownerId) return toast("请先选择行动项负责人", true);
+    target.disabled = true;
+    try {
+      const actionIndex = Number(target.dataset.meetingAction);
+      const result = await run("转为工作项", () => invoke(METHODS.gatheringsCreateWork, {
+        gatheringId: meeting.id, actionIndex, projectId, ownerId,
+      }));
+      if (state.companyId !== meeting.companyId || state.gatheringId !== meeting.id) return;
+      const outcome = state.gatheringDetail.gathering.outcome;
+      (outcome.actionWorkIds ??= [])[actionIndex] = result.workItemId;
+      renderGatherMinutesModal();
+      toast("行动项已关联工作项");
+      await loadAll();
+    } catch {
+      target.disabled = false;
+    }
+    return;
+  }
   if (target.hasAttribute("data-gather-minutes-open")) {
     if (!state.gatheringDetail?.gathering?.outcome) return;
     state.gatherMinutesOpen = true;
@@ -3853,7 +3964,7 @@ document.addEventListener("click", async (event) => {
   if (target.hasAttribute("data-gather-auto-start")) {
     if (!state.gatheringId || state.gatheringBusy) return;
     if ((state.gatheringDetail?.gathering?.roundCount || 0) >= (state.gatheringDetail?.gathering?.maxRounds || 0)) {
-      toast("轮次已满，请叫停出纪要或新开一场", true);
+      toast("已达到会议轮数上限，请结束会议并生成纪要", true);
       return;
     }
     void startGatheringAuto();
@@ -3872,7 +3983,7 @@ document.addEventListener("click", async (event) => {
     state.gatheringBusy = true;
     renderGatherings();
     try {
-      const result = await run("会场发言", () => invoke(METHODS.gatheringsTick, {
+      const result = await run("会议发言", () => invoke(METHODS.gatheringsTick, {
         companyId: state.companyId,
         gatheringId: state.gatheringId,
         count,
@@ -3884,7 +3995,7 @@ document.addEventListener("click", async (event) => {
       if (speeches > 0) {
         toast(speeches > 1 ? `已发言 ${speeches} 轮${notes ? `，跳过 ${notes} 人` : ""}` : "下一位已发言");
       } else {
-        toast(notes ? "这轮没人发得出言，已在会场记下休息提示" : "这轮没有新发言");
+        toast(notes ? "本轮暂无发言，已在会议记录中注明" : "这轮没有新发言");
       }
     } catch {
       /* run() already toasted */
@@ -3898,7 +4009,7 @@ document.addEventListener("click", async (event) => {
     if (!state.gatheringId) return;
     stopGatheringAuto();
     try {
-      state.gatheringDetail = await run("暂停聚会", () => invoke(METHODS.gatheringsPause, {
+      state.gatheringDetail = await run("暂停会议", () => invoke(METHODS.gatheringsPause, {
         companyId: state.companyId,
         gatheringId: state.gatheringId,
       }));
@@ -3916,14 +4027,14 @@ document.addEventListener("click", async (event) => {
   if (target.hasAttribute("data-gather-add-rounds")) {
     if (!state.gatheringId || state.gatheringBusy) return;
     try {
-      state.gatheringDetail = await run("加轮", () => invoke(METHODS.gatheringsAddRounds, {
+      state.gatheringDetail = await run("延长会议", () => invoke(METHODS.gatheringsAddRounds, {
         companyId: state.companyId,
         gatheringId: state.gatheringId,
         extra: GATHER_EXTRA_ROUNDS,
       }));
       await loadGatherings({ quiet: true });
       const g = state.gatheringDetail?.gathering;
-      toast(g ? `已加到 ${g.maxRounds} 轮，点「继续」或「自动接话」接着聊` : "已加轮");
+      toast(g ? `会议已延长至 ${g.maxRounds} 轮，点「继续」或「自动接话」接着聊` : "会议已延长");
       renderGatherings();
     } catch {
       /* run() already toasted */
@@ -3933,7 +4044,7 @@ document.addEventListener("click", async (event) => {
   if (target.hasAttribute("data-gather-resume")) {
     if (!state.gatheringId || state.gatheringBusy || state.gatheringAuto) return;
     try {
-      state.gatheringDetail = await run("继续聚会", () => invoke(METHODS.gatheringsResume, {
+      state.gatheringDetail = await run("继续会议", () => invoke(METHODS.gatheringsResume, {
         companyId: state.companyId,
         gatheringId: state.gatheringId,
       }));
@@ -3956,7 +4067,7 @@ document.addEventListener("click", async (event) => {
         gatheringId: state.gatheringId,
       }));
       await loadGatherings({ quiet: true });
-      toast("聚会已结束，纪要在对话里，点击查看");
+      toast("会议已结束，点击「查看纪要」阅读会议纪要");
       state.gatherMinutesOpen = false;
     } catch {
       /* run() already toasted */
@@ -4493,15 +4604,17 @@ document.addEventListener("submit", async (event) => {
     if (!Number.isInteger(maxRounds) || maxRounds < 2 || maxRounds > GATHER_MAX_ROUNDS) {
       return toast(`轮数填 2～${GATHER_MAX_ROUNDS} 之间的整数`, true);
     }
+    const template = MEETING_TEMPLATES.find((t) => t.name === state.gatherDraft.template);
+    const agendaTopic = template ? `【${template.name}】${topic} · ${template.agenda}` : topic;
     state.gatherDraft = { ...state.gatherDraft, place, topicMode, topic, hostEmployeeId, autoStart };
     state.gatheringBusy = true;
     renderGatherings();
     try {
-      const created = await run("开聚会", () => invoke(METHODS.gatheringsCreate, {
+      const created = await run("发起会议", () => invoke(METHODS.gatheringsCreate, {
         companyId: state.companyId,
         place,
         topicMode,
-        topic,
+        topic: agendaTopic,
         participantIds,
         hostEmployeeId: hostEmployeeId || undefined,
         maxRounds,
@@ -4510,7 +4623,7 @@ document.addEventListener("submit", async (event) => {
       state.gatheringDetail = created;
       state.gatherDraft = { ...state.gatherDraft, topic: "" };
       await loadGatherings({ quiet: true });
-      toast(autoStart ? "会场已开，开始自动接话" : "会场已开");
+      toast(autoStart ? "会议已开始，开始自动接话" : "会议已开始");
       state.gatheringBusy = false;
       renderGatherings();
       if (autoStart) {
@@ -4748,31 +4861,22 @@ function askReviseFromDiscussion() {
   return sendComment(body);
 }
 
-$("#createCompanyForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const name = event.currentTarget.elements.name.value.trim();
-  if (!name) return;
-  try {
-    const company = await run("创建公司", () => api().invoke(METHODS.createCompany, { name }));
-    state.companyId = company.id || company.companyId;
-    state.companyName = company.name || name;
-    localStorage.setItem("forgeCompany.companyId", state.companyId);
-    localStorage.setItem("forgeCompany.companyName", state.companyName);
-    toast("公司已创建。先到「组织」招聘员工，再到「项目」新建项目。");
-    await loadAll();
-    showPage("organization");
-  } catch {}
-});
-
-$("#companySwitchCreateForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const name = event.currentTarget.elements.name.value.trim();
-  if (!name) return;
-  try {
-    const company = await run("创建公司", () => api().invoke(METHODS.createCompany, { name }));
-    switchToCompany(company.id || company.companyId, company.name || name);
-  } catch {}
-});
+for (const form of [$("#createCompanyForm"), $("#companySwitchCreateForm")]) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = form.elements.name.value.trim();
+    const starter = form.elements.starter.value || undefined;
+    const button = form.querySelector("button[type=submit]");
+    if (!name || button.disabled) return;
+    button.disabled = true;
+    try {
+      const company = await run("创建公司", () => api().invoke(METHODS.createCompany, { name, starter }));
+      switchToCompany(company.id || company.companyId, company.name || name);
+    } catch {
+      button.disabled = false;
+    }
+  });
+}
 
 $("#newItemBtn").addEventListener("click", () => {
   if (state.view === "newItem") return $("#newItemForm").elements.title.focus();
@@ -4881,6 +4985,18 @@ document.addEventListener("change", (event) => {
       state.gatherDraft.topic = form.elements.topic.value;
       state.gatherDraft.hostEmployeeId = form.elements.hostEmployeeId.value || "";
       state.gatherDraft.autoStart = Boolean(form.elements.autoStart?.checked);
+      if (target.name === "template") {
+        const draft = state.gatherDraft;
+        draft.template = target.value;
+        const template = MEETING_TEMPLATES.find((t) => t.name === draft.template);
+        if (template) {
+          draft.place = template.informal ? "tea_room" : "meeting_room";
+          draft.topicMode = template.informal ? "open" : "fixed";
+          draft.maxRounds = String(GATHER_PLACES[draft.place].rounds);
+        }
+        renderGatherings();
+        return;
+      }
       if (target.name === "maxRounds") state.gatherDraft.maxRounds = form.elements.maxRounds.value;
       if (target.name === "topicMode" || target.name === "place" || target.name === "hostEmployeeId" || target.name === "autoStart") {
         renderGatherings();
@@ -5168,7 +5284,10 @@ setInterval(() => {
   const intervalOk = watchingLive
     ? !state._lastLiveRefresh || Date.now() - state._lastLiveRefresh > 4000
     : !state._lastLiveRefresh || Date.now() - state._lastLiveRefresh > 8000;
-  if (busy && intervalOk && (state.view === "board" || state.view === "overview" || state.view === "item")) {
+  if (intervalOk && state.view === "office") {
+    state._lastLiveRefresh = Date.now();
+    void loadAll();
+  } else if (busy && intervalOk && (state.view === "board" || state.view === "overview" || state.view === "item")) {
     state._lastLiveRefresh = Date.now();
     // On the item page, prefer detail-only refresh — cheaper than 7 board RPCs.
     if (watchingLive && state.selectedId) {

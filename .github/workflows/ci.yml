@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, master]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
   pull_request:
 
 permissions:
@@ -185,3 +186,43 @@ jobs:
           name: forge-mobile-android
           path: release/Forge-*-android.apk
           if-no-files-found: error
+
+  release:
+    name: Publish tagged installers
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    needs: [secrets, desktop-pack, mobile-pack]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Collect installers and publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
+            echo "Expected vX.Y.Z or a suffix such as -beta.1" >&2
+            exit 1
+          fi
+
+          mkdir installers
+          cd installers
+          gh run download "$GITHUB_RUN_ID" -n forge-desktop-macos-latest
+          gh run download "$GITHUB_RUN_ID" -n forge-desktop-windows-latest
+          shopt -s failglob
+          files=(Forge-*-mac-*.dmg Forge-*-win-*.exe)
+          flags=(--verify-tag)
+          notes="Unsigned desktop installers. Start with a test project. 桌面安装包未签名，建议先在测试项目中使用。"
+          if [[ "$tag" == *-* ]]; then
+            gh run download "$GITHUB_RUN_ID" -n forge-mobile-android
+            files+=(Forge-*-android.apk)
+            flags+=(--prerelease --latest=false)
+            notes+=" Android APK uses debug signing for internal testing only. Android 使用调试签名，仅供内部测试。"
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$tag" --title "Forge Agent $tag" \
+            --generate-notes --notes "$notes" "${flags[@]}" "${files[@]}" SHA256SUMS

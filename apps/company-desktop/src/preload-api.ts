@@ -80,6 +80,7 @@ export const COMPANY_INVOKE_METHODS = new Set<string>([
   "company.gatherings.say",
   "company.gatherings.tick",
   "company.gatherings.stop",
+  "company.gatherings.createWork",
   "company.gatherings.pause",
   "company.gatherings.resume",
   "company.gatherings.addRounds",

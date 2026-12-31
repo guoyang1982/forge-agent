@@ -53,6 +53,7 @@ import {
   FLOW_TEMPLATES,
   FlowError,
   FlowService,
+  GatheringService,
   FlowStepMovedError,
   LifecycleError,
   type FlowMoveResult,
@@ -271,7 +272,7 @@ export function createCompanyModule(options: {
         );
       });
       register(DAEMON_COMPANY_METHODS.CREATE, (params) =>
-        createCompany(context, stringParam(params, "name")));
+        createCompany(context, stringParam(params, "name"), optionalStringParam(params, "starter")));
       register(DAEMON_COMPANY_METHODS.GET, (params) =>
         context.company.companies.get(companyIdParam(params)));
       register(DAEMON_COMPANY_METHODS.LIST, () =>
@@ -660,6 +661,21 @@ export function createCompanyModule(options: {
         return { ok: true as const };
       });
       registerGatheringMethods(register, context, {
+        createDraft: (input) => {
+          const { companyId, ownerId: employeeId } = input;
+          const denied = employeeAccessDenied(context, companyId, employeeId, null);
+          if (denied) throw new RpcFaultError(rpcFault("POLICY_DENIED", denied));
+          const flow = ensureSoloFlow(context, companyId);
+          const { id: workItemId } = context.company.work.createWorkItem({ ...input, type: "intent" });
+          const service = flowService(context);
+          service.setItemFlow({ companyId, workItemId, flowId: flow.id });
+          // Enter the workflow without dispatching the move. Board reads must not start this draft.
+          service.start({ workItemId, actorId: "ceo" });
+          context.store.db.prepare(
+            "UPDATE company_work_items SET assignee_id = ?, state = 'draft', paused_at = ? WHERE id = ? AND company_id = ?",
+          ).run(employeeId, flowClock.now(), workItemId, companyId);
+          return workItemId;
+        },
         generateDraft: (prompt, modelProfileId) =>
           options.generateDraft
             ? options.generateDraft(prompt, modelProfileId)
@@ -1538,7 +1554,17 @@ function workspaceGrantsParam(context: ForgeDaemonContext, params: Params) {
   });
 }
 
-async function createCompany(context: ForgeDaemonContext, name: string) {
+const STARTERS = new Map<string, { roles: string[]; project: string; topic: string }>([
+  ["software", { roles: ["产品助理", "研发负责人", "执行工程师", "质量负责人"], project: "数据导出", topic: "评审 CSV 导出需求，明确字段范围、边界条件和验收用例" }],
+  ["media", { roles: ["市场调查员", "设计师", "视频制作专员", "增长运营"], project: "首期短视频", topic: "为一分钟产品介绍确定脚本、分镜和交付清单" }],
+  ["marketing", { roles: ["市场调查员", "增长运营", "客户支持"], project: "新品推广", topic: "讨论首批目标用户、推广渠道和效果衡量方法" }],
+  ["research", { roles: ["市场调查员", "产品助理", "财务合规"], project: "市场研究", topic: "制定竞品调研提纲，列明数据来源与待验证假设" }],
+  ["personal", { roles: ["总裁助理", "产品助理"], project: "每周计划", topic: "为本周制定优先级清单和复盘计划" }],
+]);
+
+async function createCompany(context: ForgeDaemonContext, name: string, starter?: string) {
+  const preset = starter ? STARTERS.get(starter) : undefined;
+  if (starter && !preset && starter !== "custom") invalidRequest("unknown starter");
   const created = context.company.companies.create({ name });
   if (context.budgetLedger) {
     ensureCompanyBudgetAccount(context.store.db, {
@@ -1548,7 +1574,23 @@ async function createCompany(context: ForgeDaemonContext, name: string) {
       createAccount: (account) => context.budgetLedger!.createAccount(account),
     });
   }
-  await seedOperatingCrew(context, created.id);
+  if (starter === "custom") return created;
+  if (!preset) await seedOperatingCrew(context, created.id);
+  else {
+    await seedOperatingCrewOnce(context, created.id, preset.roles);
+    const companyId = created.id;
+    const ids = context.company.org.tree(companyId).employees.map((e) => e.id);
+    if (ids.length >= 2) {
+      context.store.db.transaction(() => {
+        const goal = context.company.work.createGoal({ companyId, ownerId: ids[0]!, title: "首次交付" });
+        context.company.work.createProject({ companyId, goalId: goal.id, title: preset.project });
+        new GatheringService(context.store.db, flowClock).create({
+          companyId, place: "meeting_room", topicMode: "fixed", topic: preset.topic,
+          hostKind: "human", hostId: "ceo", participantIds: ids, maxRounds: 6,
+        });
+      })();
+    }
+  }
   return created;
 }
 
@@ -1565,6 +1607,7 @@ function seedOperatingCrew(context: ForgeDaemonContext, companyId: string) {
 async function seedOperatingCrewOnce(
   context: ForgeDaemonContext,
   companyId: string,
+  roles?: string[],
 ) {
   context.company.org.ensureOperatingSeats(companyId);
   const tree = context.company.org.tree(companyId);
@@ -1581,6 +1624,7 @@ async function seedOperatingCrewOnce(
   const workspaces = defaultCrewWorkspaces(tree);
 
   for (const crew of OPERATING_CREW) {
+    if (roles && !roles.includes(crew.title)) continue;
     const position = tree.positions.find((entry) => entry.title === crew.title);
     if (!position || occupied.has(position.id)) continue;
     const talentTemplateId = talentTemplateIdForSeatTitle(crew.title);
