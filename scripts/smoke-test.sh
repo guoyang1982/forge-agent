@@ -38,7 +38,19 @@ trap cleanup EXIT
 echo "==> start daemon (FORGE_SMOKE=1)"
 FORGE_SMOKE=1 node apps/daemon/dist/main.js &
 DAEMON_PID=$!
-sleep 1
+# Cold macOS runners can take more than a second to bind the daemon socket.
+for ((attempt=0; attempt<200; attempt++)); do
+  if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+    echo "Daemon exited before binding the smoke socket" >&2
+    exit 1
+  fi
+  [[ -S "$SMOKE_DATA/daemon.sock" ]] && break
+  sleep 0.1
+done
+if [[ ! -S "$SMOKE_DATA/daemon.sock" ]]; then
+  echo "Timed out waiting for daemon.sock after 20 seconds" >&2
+  exit 1
+fi
 
 echo "==> ping"
 node apps/cli/dist/cli.js ping

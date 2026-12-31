@@ -149,7 +149,7 @@ Keep your computer and Forge daemon online. WeChat also needs the Channel Gatewa
 
 ## Download
 
-> Early development. Desktop installers are unsigned. Start with a test project.
+> Early development. Use the **mac-arm64-fixed.dmg** build for Beta 1. It is ad hoc signed, without Apple notarization. Windows is unsigned. Start with a test project.
 
 Check [GitHub Releases](https://github.com/guoyang1982/forge-agent/releases) first. Each automated release includes SHA256SUMS. Android APKs use debug signing for internal testing and are included only in prereleases.
 
