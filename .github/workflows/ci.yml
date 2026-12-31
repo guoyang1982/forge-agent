@@ -133,6 +133,16 @@ jobs:
       - name: Pack desktop installer
         run: pnpm --filter @forge/desktop run ${{ matrix.pack }}
 
+      - name: Check Windows company bridge
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($file in 'preload.cjs', 'preload-api.cjs') {
+            if (!(Test-Path -LiteralPath "release/win-unpacked/resources/company-desktop/dist/$file" -PathType Leaf)) {
+              throw "Missing packaged company bridge file $file"
+            }
+          }
+
       - name: Verify final macOS disk image and application seal
         if: runner.os == 'macOS'
         run: bash apps/desktop/scripts/verify-macos-dmg.sh release/Forge-*-mac-*.dmg
