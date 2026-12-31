@@ -76,10 +76,7 @@ async function main() {
   mkdirSync(join(companyStaging, "dist"), { recursive: true });
   mkdirSync(join(companyStaging, "src"), { recursive: true });
   cpSync(companyPreload, join(companyStaging, "dist", "preload.cjs"));
-  const companyPreloadApi = join(companySource, "dist", "preload-api.js");
-  if (existsSync(companyPreloadApi)) {
-    cpSync(companyPreloadApi, join(companyStaging, "dist", "preload-api.js"));
-  }
+  cpSync(join(companySource, "dist", "preload-api.cjs"), join(companyStaging, "dist", "preload-api.cjs"));
   cpSync(companyRenderer, join(companyStaging, "src", "renderer"), { recursive: true });
 
   const require = createRequire(join(appRoot, "package.json"));
